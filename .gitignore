@@ -40,3 +40,6 @@ dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Accidental Windows/.NET artifacts
+/mautrix_max/o/

@@ -1,83 +1,115 @@
 homeserver:
-  # Client-server API Synapse, доступный из контейнера моста.
-  address: http://matrix-synapse:8008
-  domain: example.org
+  # Адрес, по которому мост стучится в Synapse (client-server API)
+  address: http://localhost:8008
+  # Ваш Matrix-домен (server_name из homeserver.yaml)
+  domain: yourdomain.com
+
+  # Standard Matrix-серверы (Synapse, Dendrite, Conduit) — всегда "standard".
+  # "hungry" используется только проприетарным hungryserv (Beeper), нам не подходит.
   software: standard
+  # Использовать websocket вместо long-polling через /_matrix/app/v1/transactions.
+  # Работает только с mautrix-wsproxy/hungryserv, для обычного Synapse — false.
   websocket: false
+  # Интервал пинга websocket-соединения, актуально только если websocket: true
   ping_interval_seconds: 0
+
+  # URL, на который мост будет слать POST при смене статуса подключения пользователя. Не используем.
   status_endpoint: null
+  # URL для отчётов о доставке сообщений (проприетарная фича Beeper). Не используем.
   message_send_checkpoint_endpoint: null
+  # Максимум одновременных HTTP-соединений к Synapse
   connection_limit: 100
 
 appservice:
-  # Адрес, по которому Synapse обращается к Application Service.
-  address: http://mautrix-max:29320
-  hostname: 0.0.0.0
-  port: 29320
+  # Адрес, по которому Synapse достучится до этого моста
+  address: http://localhost:29320
+  # TLS для appservice-сервера — не нужен, всё внутри локальной сети/docker
   tls_cert: false
   tls_key: false
+
+  # Интерфейс и порт, которые слушает сам мост
+  hostname: 0.0.0.0
+  port: 29320
+
+  # Максимальный размер тела запроса от Synapse, в мебибайтах.
+  # 1 достаточно для обычной переписки, увеличьте при больших вложениях
   max_body_size: 1
 
-  # Относительный путь хранится внутри ./data, примонтированного в контейнер.
-  database: "sqlite:///data/pymatrix-max.db"
+  # Строка подключения к БД. sqlite:/// для файла, postgres:// для Postgres
+  database: "sqlite:///mautrix-max.db"
+  # Параметры пула соединений (актуальны в основном для Postgres)
   database_opts:
     min_size: 1
     max_size: 10
 
-  id: pymatrix_max
+  id: max_bridge
   bot_username: maxbot
-  bot_displayname: "MAX Bridge Bot"
+  bot_displayname: "Max Bridge Bot"
   bot_avatar: null
+
+  # Получать эфемерные события (typing, receipts) через транзакции appservice.
+  # Нужна поддержка MSC2409 на стороне Synapse (Synapse 1.22+, обычно включено по умолчанию)
   ephemeral_events: false
 
-  # Генерируются командой `python -m mautrix_max -g`.
+  # Токены для связи AS <-> HS. Генерируются автоматически, руками не трогать
   as_token: "GENERATE ME"
   hs_token: "GENERATE ME"
 
+  # Prometheus-метрики — выключены, не нужны для теста
   metrics:
     enabled: false
     listen_port: 8000
 
+  # Manhole (интерактивная python-консоль внутри работающего процесса) — выключен
   manhole:
     enabled: false
-    path: /var/tmp/pymatrix-max.manhole
-    whitelist: [0]
+    path: /var/tmp/mautrix-max.manhole
+    whitelist:
+      - 0
 
 bridge:
   username_template: "max_{userid}"
-  displayname_template: "{displayname} (MAX)"
+  displayname_template: "{displayname} (Max)"
   command_prefix: "!max"
 
-  # В группах и каналах сообщения отправляет bridge bot с префиксом имени.
-  # Это не создаёт отдельного Matrix ghost для каждого участника группы.
+  # В группах и каналах отправлять сообщения от bridge bot с префиксом
+  # имени автора. Это не создаёт отдельного Matrix ghost-пользователя для
+  # каждого участника группы. Личные чаты по-прежнему используют ghost.
   group_messages_via_bot: true
 
-  media:
-    # Максимальный размер одного медиафайла в байтах (100 МиБ).
-    max_size: 104857600
+  # Проверять новые стабильные версии PyMax/pymatrix-max. Запрос выполняется
+  # только раз в сутки (и вручную командой !max version). Уведомления о новых
+  # релизах отправляются только администраторам в их management-комнаты.
+  version_check:
+    enabled: true
+    interval_hours: 24
+    initial_delay_seconds: 60
 
+  # Сквозное шифрование комнат — отключено, не реализовано в этом скелете
   encryption:
     allow: false
     default: false
 
+  # HTTP-API для внешних инструментов провижининга (mautrix-manager и т.п.) — не используем
   provisioning:
     enabled: false
     prefix: /_matrix/provisioning/v1
     shared_secret: disable
 
+  # Double puppeting — задел на будущее, пока пусто
   double_puppet_server_map: {}
   login_shared_secret_map: {}
 
   permissions:
     "*": relay
-    "example.org": user
-    "@admin:example.org": admin
+    "yourdomain.com": user
+    "@admin:yourdomain.com": admin
 
   max:
-    session_dir: "./data/sessions"
+    # Куда PyMax будет сохранять сессии (по одному подкаталогу на пользователя)
+    session_dir: "./sessions"
 
 max:
-  # Профиль устройства сохраняется отдельно для каждого MAX-аккаунта.
   device_type: "DESKTOP"
   app_version: "25.12.13"
 
@@ -93,13 +125,9 @@ logging:
       formatter: colored
   loggers:
     mau:
-      level: INFO
-    mau.as.api:
-      level: INFO
-    mau.portal:
-      level: INFO
+      level: DEBUG
     aiohttp:
       level: WARNING
   root:
-    level: INFO
+    level: DEBUG
     handlers: [console]

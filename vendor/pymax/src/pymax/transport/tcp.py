@@ -66,7 +66,10 @@ class TCPTransport(Transport):
         if writer:
             logger.debug("tcp close")
             writer.close()
-            await writer.wait_closed()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=5.0)
+            except TimeoutError:
+                logger.warning("tcp close timed out; continuing")
             logger.debug("tcp closed")
 
     async def send(self, data: bytes | str) -> None:

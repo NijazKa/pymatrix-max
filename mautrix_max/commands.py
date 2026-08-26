@@ -146,6 +146,21 @@ async def ping(evt: CommandEvent) -> None:
 
 
 @command_handler(
+    needs_auth=False,
+    management_only=True,
+    help_section=SECTION_AUTH,
+    help_text="Показать версии моста/MAX и проверить обновления",
+)
+async def version(evt: CommandEvent) -> None:
+    await evt.sender.remember_management_room(evt.room_id)
+    from .version_check import check_versions
+
+    await evt.reply("Проверяю версии...")
+    status = await check_versions()
+    await evt.reply(status.format_matrix())
+
+
+@command_handler(
     needs_auth=True,
     management_only=True,
     help_section=SECTION_CONTACTS,
@@ -231,7 +246,9 @@ async def add(evt: CommandEvent) -> None:
         puppet = await Puppet.get_by_max_id(str(remote_user_id))
         if puppet is None:
             raise RuntimeError("не удалось создать ghost-пользователя")
-        await puppet.update_info(contact)
+        await puppet.update_info(
+            contact, avatar_loader=wrapper.download_avatar
+        )
         if puppet.phone is None:
             # Успешный поиск по номеру подтверждает принадлежность номера этому
             # MAX-пользователю, даже если add_contact вернул сокращённый профиль.
@@ -382,10 +399,16 @@ async def contact(evt: CommandEvent) -> None:
             await evt.reply("Не удалось открыть локальный профиль MAX-контакта.")
             return
         if info is not None:
-            await puppet.update_info(info)
+            await puppet.update_info(
+                info, avatar_loader=wrapper.download_avatar
+            )
         name = puppet.name or name
         phone = puppet.phone
         await portal.sync_dm_contact_topic(puppet, clear_if_missing=True)
+        # Run this even when the avatar fingerprint did not change: old rooms
+        # may already have the global ghost avatar in DB, but still lack the
+        # room member/profile state and explicit m.room.avatar.
+        await portal.sync_dm_contact_avatar(puppet, clear_if_missing=True)
 
     if not name and info is None and local_row is None:
         await evt.reply("Не удалось получить профиль этого MAX-пользователя.")

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pymax.dispatch import ErrorScope, Router
 from pymax.dispatch.router import DisconnectDecorator, ErrorDecorator
+from pymax.exceptions import ApiError
 from pymax.infra import BaseMixin
 from pymax.logging import get_logger
 
@@ -89,6 +90,7 @@ class BaseClient(BaseMixin, ABC, Generic[ClientT]):
             request_timeout=self.extra_config.request_timeout,
             log_level=self.extra_config.log_level,
             telemetry=self.extra_config.telemetry,
+            interactive=self.extra_config.interactive,
             sync=self.extra_config.sync,
             store=self.extra_config.store,
             proxy=self.extra_config.proxy,
@@ -138,6 +140,12 @@ class BaseClient(BaseMixin, ABC, Generic[ClientT]):
             except asyncio.CancelledError:
                 await self.close()
                 raise
+            except ApiError as e:
+                if not self._app._is_invalid_login_token_error(e):
+                    await self.close()
+                    raise
+                logger.warning("login token was revoked; starting authentication again")
+                await self.relogin(start=False)
             except (  # noqa: PERF203
                 ConnectionError,
                 EOFError,

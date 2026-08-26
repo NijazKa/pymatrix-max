@@ -18,6 +18,7 @@ class Opcode(int, Enum):
     RECONNECT = 3
     LOG = 5
     SESSION_INIT = 6
+    LOGIN2 = 8
     PROFILE = 16
     AUTH_REQUEST = 17
     AUTH = 18

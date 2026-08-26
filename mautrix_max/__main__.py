@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from mautrix.bridge import Bridge
 from mautrix.types import RoomID, UserID
 
@@ -11,15 +13,16 @@ from .matrix import MatrixHandler
 from .portal import Portal
 from .puppet import Puppet
 from .user import User
+from .version_check import version_watch_loop
 
 
 class MaxBridge(Bridge):
     name = "mautrix-max"
     module = "mautrix_max"
     command = "python -m mautrix_max"
-    description = "Неофициальный мост Matrix ↔ MAX через PyMax."
+    description = "Мост между Matrix и MAX через PyMax."
     repo_url = "https://github.com/NijazKa/pymatrix-max"
-    version = "0.12.0"
+    version = "0.13.1"
     config_class = Config
     matrix_class = MatrixHandler
     upgrade_table = upgrade_table
@@ -84,10 +87,7 @@ class MaxBridge(Bridge):
             except Exception:
                 self.log.exception("Не удалось восстановить PyMax-клиент для %s", user.mxid)
 
-
-def main() -> None:
-    MaxBridge().run()
+        asyncio.create_task(version_watch_loop(self), name="maxbridge-version-watch")
 
 
-if __name__ == "__main__":
-    main()
+MaxBridge().run()

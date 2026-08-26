@@ -35,6 +35,14 @@ class User:
         return [cls._from_row(row) for row in rows]
 
     @classmethod
+    async def all_with_management_room(cls) -> list["User"]:
+        rows = await cls.db.fetch(
+            "SELECT mxid, max_phone, max_session_file, management_room "
+            'FROM "user" WHERE management_room IS NOT NULL'
+        )
+        return [cls._from_row(row) for row in rows]
+
+    @classmethod
     def _from_row(cls, row) -> "User":
         return cls(
             db=cls.db,

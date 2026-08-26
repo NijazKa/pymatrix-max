@@ -29,7 +29,7 @@ from pymax import (
 )
 from pymax.api.session.enums import DeviceType
 from pymax.api.session.payloads import MobileUserAgentPayload
-from pymax.config import ANDROID_DEVICES, APP_VERSIONS, LOCALE_TIMEZONES
+from pymax.config import ANDROID_DEVICES, APP_VERSIONS, LOCALE_TIMEZONES, MIN_PREFERRED_BUILD
 from pymax.protocol import InboundFrame, Opcode
 from pymax.types import AudioAttachment, FileAttachment, PhotoAttachment, VideoAttachment
 
@@ -43,6 +43,22 @@ ChatUpdateHandler = Callable[[Chat], Awaitable[None]]
 
 _DEVICE_PROFILE_FILENAME = "device-profile.json"
 _DEVICE_PROFILE_VERSION = 1
+
+_HEIF_EXTENSIONS = frozenset({".heic", ".heif", ".avif"})
+_HEIF_BRANDS = frozenset({
+    b"heic",
+    b"heix",
+    b"hevc",
+    b"hevx",
+    b"heim",
+    b"heis",
+    b"hevm",
+    b"hevs",
+    b"mif1",
+    b"msf1",
+    b"avif",
+    b"avis",
+})
 
 
 def _read_saved_device_ids(work_dir: Path) -> tuple[str | None, str | None]:
@@ -121,9 +137,7 @@ def _generate_device_user_agent(device_id: str, profile_path: Path) -> MobileUse
             break
 
     device_name, os_version, screen, arch = selected
-    app_version, build_number = APP_VERSIONS[
-        int.from_bytes(digest[4:8], "big") % len(APP_VERSIONS)
-    ]
+    app_version, build_number = max(APP_VERSIONS, key=lambda item: item[1])
     locale, timezone = LOCALE_TIMEZONES[
         int.from_bytes(digest[8:12], "big") % len(LOCALE_TIMEZONES)
     ]
@@ -172,7 +186,7 @@ def _write_device_profile(
 def _load_or_create_device_profile(
     phone: str,
     work_dir: str,
-) -> tuple[MobileUserAgentPayload, str, str, Path, bool]:
+) -> tuple[MobileUserAgentPayload, str, str, Path, bool, bool]:
     """Load a persistent per-account MAX device profile or create it once."""
     work_path = Path(work_dir)
     profile_path = work_path / _DEVICE_PROFILE_FILENAME
@@ -184,6 +198,7 @@ def _load_or_create_device_profile(
     ).hexdigest()[:16]
     session_device_id, session_mt_instance_id = _read_saved_device_ids(work_path)
     created = False
+    upgraded = False
 
     user_agent: MobileUserAgentPayload | None = None
     profile_device_id: str | None = None
@@ -215,8 +230,30 @@ def _load_or_create_device_profile(
         user_agent = _generate_device_user_agent(device_id, profile_path)
         created = True
 
+    # Device identity stays stable, but MAX app versions expire server-side.
+    # Upgrade only app/build metadata to the newest fingerprint shipped with PyMax.
+    newest_app_version, newest_build_number = max(APP_VERSIONS, key=lambda item: item[1])
+    if user_agent is not None and (
+        user_agent.app_version != newest_app_version
+        or (user_agent.build_number or 0) < MIN_PREFERRED_BUILD
+    ):
+        old_app_version = user_agent.app_version
+        user_agent = user_agent.model_copy(
+            update={
+                "app_version": newest_app_version,
+                "build_number": newest_build_number,
+            }
+        )
+        upgraded = True
+        log.warning(
+            "Версия MAX-профиля обновлена без смены device_id: %s -> %s",
+            old_app_version,
+            newest_app_version,
+        )
+
     if (
         created
+        or upgraded
         or profile_device_id != device_id
         or profile_mt_instance_id != mt_instance_id
     ):
@@ -228,7 +265,7 @@ def _load_or_create_device_profile(
             user_agent=user_agent,
         )
 
-    return user_agent, device_id, mt_instance_id, profile_path, created
+    return user_agent, device_id, mt_instance_id, profile_path, created, upgraded
 
 
 @dataclass(slots=True)
@@ -274,6 +311,7 @@ class MaxClientWrapper:
             mt_instance_id,
             self.device_profile_path,
             profile_created,
+            profile_upgraded,
         ) = _load_or_create_device_profile(phone, work_dir)
         self.device_profile_id = hashlib.sha256(
             device_id.encode("utf-8")
@@ -282,13 +320,14 @@ class MaxClientWrapper:
 
         log.info(
             "Стабильный профиль MAX-устройства: phone=%s profile_id=%s "
-            "device_name=%s os=%s app_version=%s created=%s path=%s",
+            "device_name=%s os=%s app_version=%s created=%s upgraded=%s path=%s",
             self.phone,
             self.device_profile_id,
             user_agent.device_name,
             user_agent.os_version,
             user_agent.app_version,
             profile_created,
+            profile_upgraded,
             self.device_profile_path,
         )
 
@@ -629,6 +668,109 @@ class MaxClientWrapper:
             reply_to=reply_to,
         )
 
+    @staticmethod
+    def _looks_like_heif(data: bytes, filename: str) -> bool:
+        """Return whether Matrix media is HEIC/HEIF/AVIF.
+
+        Matrix clients are inconsistent about MIME types for Apple photos, so
+        use both the filename and the ISO-BMFF ``ftyp`` brand.
+        """
+        if Path(filename).suffix.lower() in _HEIF_EXTENSIONS:
+            return True
+        return (
+            len(data) >= 12
+            and data[4:8] == b"ftyp"
+            and data[8:12].lower() in _HEIF_BRANDS
+        )
+
+    async def _convert_heif_to_jpeg(
+        self,
+        data: bytes,
+        filename: str,
+    ) -> tuple[bytes, str]:
+        """Convert one HEIC/HEIF/AVIF image to a MAX-compatible JPEG.
+
+        FFmpeg is already a runtime dependency for MAX MPEG-DASH videos.  The
+        conversion is deliberately done before constructing ``pymax.Photo``
+        because PyMax rejects unsupported extensions during validation.
+        """
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError("ffmpeg не установлен: HEIC нельзя преобразовать в JPEG")
+
+        source_suffix = Path(filename).suffix.lower()
+        if source_suffix not in _HEIF_EXTENSIONS:
+            source_suffix = ".heic"
+
+        with tempfile.TemporaryDirectory(prefix="mautrix-max-heif-") as temp_dir:
+            input_path = Path(temp_dir) / f"input{source_suffix}"
+            output_path = Path(temp_dir) / "output.jpg"
+            await asyncio.to_thread(input_path.write_bytes, data)
+
+            process = await asyncio.create_subprocess_exec(
+                ffmpeg,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-i",
+                str(input_path),
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "mjpeg",
+                "-q:v",
+                "2",
+                str(output_path),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, stderr = await asyncio.wait_for(process.communicate(), timeout=120)
+            except asyncio.TimeoutError as exc:
+                process.kill()
+                _, stderr = await process.communicate()
+                raise TimeoutError("Преобразование HEIC в JPEG превысило 120 секунд") from exc
+
+            if process.returncode != 0:
+                details = self._sanitise_ffmpeg_error(stderr)
+                raise ValueError(
+                    "ffmpeg не смог преобразовать HEIC/HEIF в JPEG "
+                    f"(exit={process.returncode}): {details or 'без текста ошибки'}"
+                )
+            if not output_path.is_file():
+                raise ValueError("ffmpeg завершился без JPEG-файла")
+
+            jpeg = await asyncio.to_thread(output_path.read_bytes)
+
+        if len(jpeg) < 4 or not jpeg.startswith(b"\xff\xd8\xff"):
+            raise ValueError("После преобразования HEIC получен некорректный JPEG")
+
+        converted_name = str(Path(filename).with_suffix(".jpg"))
+        log.info(
+            "Matrix HEIC converted to JPEG for MAX: source=%s input_size=%d output_size=%d",
+            Path(filename).name,
+            len(data),
+            len(jpeg),
+        )
+        return jpeg, converted_name
+
+    async def get_message(
+        self,
+        chat_id: int,
+        message_id: int | str,
+    ) -> Message | None:
+        """Fetch one MAX message, used to resolve forwarded-message links."""
+        self._ensure_ready()
+        try:
+            numeric_message_id = int(message_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Некорректный MAX message ID: {message_id!r}") from exc
+        return await self.client.get_message(chat_id, numeric_message_id)
+
     async def send_media(
         self,
         chat_id: int,
@@ -646,7 +788,21 @@ class MaxClientWrapper:
         """
         self._ensure_ready()
         if kind == "image":
-            attachment = Photo(raw=data, name=filename)
+            if self._looks_like_heif(data, filename):
+                try:
+                    data, filename = await self._convert_heif_to_jpeg(data, filename)
+                except Exception:
+                    # Do not lose the user's message if this FFmpeg build lacks
+                    # a HEIF decoder. MAX can still receive it as a regular file.
+                    log.exception(
+                        "Не удалось преобразовать Matrix HEIC в JPEG; "
+                        "отправляю исходный файл в MAX как документ"
+                    )
+                    attachment = File(raw=data, name=filename)
+                else:
+                    attachment = Photo(raw=data, name=filename)
+            else:
+                attachment = Photo(raw=data, name=filename)
         elif kind == "video":
             attachment = Video(raw=data, name=filename)
         else:
@@ -1135,6 +1291,36 @@ class MaxClientWrapper:
             time.monotonic() - started,
         )
         return data, filename, "video/mp4"
+
+    async def download_avatar(
+        self,
+        url: str,
+        *,
+        max_size: int = 8 * 1024 * 1024,
+    ) -> DownloadedMaxMedia:
+        """Download one MAX profile avatar for a Matrix ghost profile."""
+        self._ensure_ready()
+        parsed = urlparse(self._normalise_url(url))
+        basename = Path(parsed.path).name or "max_avatar"
+        data, filename, mime = await self._download_url(
+            url,
+            filename=basename,
+            fallback_mime="image/jpeg",
+            max_size=max_size,
+        )
+        if not mime.startswith("image/"):
+            raise ValueError(f"MAX avatar has unsupported MIME type {mime!r}")
+
+        expected_extension = self._extension_for(mime, ".jpg")
+        path = Path(filename)
+        if path.suffix.lower() != expected_extension:
+            filename = str(path.with_suffix(expected_extension))
+        return DownloadedMaxMedia(
+            data=data,
+            filename=filename,
+            mime_type=mime,
+            kind="image",
+        )
 
     async def download_attachment(
         self,

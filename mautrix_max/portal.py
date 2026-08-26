@@ -15,6 +15,8 @@ from mautrix.types import (
     FileInfo,
     ImageInfo,
     MediaMessageEventContent,
+    MemberStateEventContent,
+    Membership,
     ReactionEventContent,
     RelatesTo,
     RelationType,
@@ -25,6 +27,7 @@ from mautrix.types import (
     UserID,
     VideoInfo,
 )
+from pymax import Message as MaxMessage
 
 from . import db as db_module
 from .puppet import Puppet
@@ -369,6 +372,122 @@ class Portal(BasePortal):
             return False
         return True
 
+    async def sync_dm_contact_avatar(
+        self,
+        puppet: Puppet,
+        *,
+        clear_if_missing: bool = False,
+    ) -> bool:
+        """Синхронизировать аватар ghost и явный аватар личной комнаты.
+
+        Глобальный Matrix-профиль и состояние участника комнаты — разные
+        источники данных для клиентов. Кроме того, именованная DM-комната в
+        Element использует ``m.room.avatar`` для заголовка. Поэтому после
+        загрузки MAX-аватара явно обновляем оба state-события.
+        """
+        if not self.is_direct or self.mxid is None:
+            return False
+
+        desired_avatar = puppet.avatar_url
+        if not desired_avatar and not clear_if_missing:
+            return False
+
+        desired_name = puppet.name or f"MAX {puppet.max_user_id}"
+        changed = False
+
+        # Ensure the room membership profile has the fresh avatar before the
+        # next message is sent. Synapse normally propagates global profile
+        # changes automatically, but that propagation can race with a command
+        # reply or an incoming bridged message.
+        current_member_avatar = None
+        current_member_name = None
+        try:
+            member = await puppet.intent.get_state_event(
+                self.mxid,
+                EventType.ROOM_MEMBER,
+                str(puppet.intent.mxid),
+            )
+            if isinstance(member, dict):
+                current_member_avatar = member.get("avatar_url")
+                current_member_name = member.get("displayname")
+            else:
+                current_member_avatar = getattr(member, "avatar_url", None)
+                current_member_name = getattr(member, "displayname", None)
+        except Exception:
+            log.debug(
+                "Не удалось прочитать m.room.member для %s в %s",
+                puppet.intent.mxid,
+                self.mxid,
+                exc_info=True,
+            )
+
+        if (
+            str(current_member_avatar or "") != str(desired_avatar or "")
+            or str(current_member_name or "") != desired_name
+        ):
+            try:
+                await puppet.intent.send_state_event(
+                    self.mxid,
+                    EventType.ROOM_MEMBER,
+                    MemberStateEventContent(
+                        membership=Membership.JOIN,
+                        displayname=desired_name,
+                        avatar_url=desired_avatar,
+                    ),
+                    state_key=str(puppet.intent.mxid),
+                )
+                changed = True
+            except Exception:
+                log.warning(
+                    "Не удалось обновить room member avatar ghost %s в %s",
+                    puppet.intent.mxid,
+                    self.mxid,
+                    exc_info=True,
+                )
+
+        # The portal is created with an explicit room name. Element therefore
+        # does not always derive the room header avatar from the other member,
+        # so keep m.room.avatar in sync too.
+        current_room_avatar = None
+        try:
+            room_avatar = await puppet.intent.get_state_event(
+                self.mxid, EventType.ROOM_AVATAR
+            )
+            if isinstance(room_avatar, dict):
+                current_room_avatar = room_avatar.get("url")
+            else:
+                current_room_avatar = getattr(room_avatar, "url", None)
+        except Exception:
+            # A missing m.room.avatar state event is normal for old DM rooms.
+            pass
+
+        if str(current_room_avatar or "") != str(desired_avatar or ""):
+            try:
+                await puppet.intent.set_room_avatar(self.mxid, desired_avatar)
+                changed = True
+            except IntentError:
+                log.debug(
+                    "Ghost %s не может изменить аватар комнаты %s",
+                    puppet.intent.mxid,
+                    self.mxid,
+                )
+            except Exception:
+                log.warning(
+                    "Не удалось обновить аватар личной комнаты %s",
+                    self.mxid,
+                    exc_info=True,
+                )
+
+        if changed:
+            log.info(
+                "Аватар личной Matrix-комнаты синхронизирован: room=%s "
+                "user=%s avatar=%s",
+                self.mxid,
+                puppet.intent.mxid,
+                desired_avatar,
+            )
+        return changed
+
     async def _resolve_direct_puppet(
         self,
         source: "User",
@@ -420,7 +539,9 @@ class Portal(BasePortal):
 
         try:
             user_info = await source.max_client.get_user_info(int(remote_user_id))
-            changes |= await puppet.update_info(user_info)
+            changes |= await puppet.update_info(
+                user_info, avatar_loader=source.max_client.download_avatar
+            )
         except Exception:
             log.debug(
                 "Не удалось обновить профиль MAX user %s",
@@ -623,6 +744,238 @@ class Portal(BasePortal):
 
         return cls._reply_id_from_value(link_data)
 
+    @classmethod
+    def _max_forward_link(cls, message) -> dict[str, Any] | None:
+        """Return MAX forward metadata without treating it as a reply."""
+        data = cls._reply_mapping(message) or {}
+        link = data.get("link", getattr(message, "link", None))
+        link_data = cls._reply_mapping(link)
+        if not link_data:
+            return None
+
+        link_type = link_data.get(
+            "type",
+            link_data.get("linkType", link_data.get("link_type")),
+        )
+        link_type = getattr(link_type, "value", link_type)
+        if "FORWARD" not in str(link_type or "").upper():
+            return None
+        return link_data
+
+    @classmethod
+    def _forward_scalar_id(cls, data: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+        for key in keys:
+            value = data.get(key)
+            if isinstance(value, bool) or value is None:
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    @classmethod
+    def _coerce_forwarded_message(
+        cls,
+        value: Any,
+        *,
+        source_chat_id: int | None,
+        source_message_id: int | None,
+        fallback_message,
+    ) -> MaxMessage | None:
+        """Parse an inline forwarded message stored inside ``link``.
+
+        Different MAX clients send either a complete nested Message or only a
+        reference. Fill harmless required fields from the outer message so
+        Pydantic can still parse the useful text and typed attachments.
+        """
+        data = cls._reply_mapping(value)
+        if not data:
+            return None
+
+        prepared = dict(data)
+        if "attachments" in prepared and "attaches" not in prepared:
+            prepared["attaches"] = prepared["attachments"]
+        prepared.setdefault(
+            "id",
+            source_message_id or getattr(fallback_message, "id", 0),
+        )
+        prepared.setdefault(
+            "chatId",
+            source_chat_id or getattr(fallback_message, "chat_id", None),
+        )
+        prepared.setdefault("time", getattr(fallback_message, "time", 0) or 0)
+        prepared.setdefault("type", getattr(fallback_message, "type", "MESSAGE") or "MESSAGE")
+
+        try:
+            return MaxMessage.model_validate(prepared)
+        except Exception:
+            log.debug(
+                "Не удалось разобрать inline MAX forward message: keys=%s",
+                sorted(str(key) for key in prepared),
+                exc_info=True,
+            )
+            return None
+
+    async def _resolve_forwarded_message(
+        self,
+        source: "User",
+        message,
+    ) -> tuple[MaxMessage | None, dict[str, Any] | None]:
+        """Resolve content referenced by a MAX ``FORWARD`` link.
+
+        Prefer inline content (zero network requests). If the push contains
+        only ``chatId`` and ``messageId``, request that single source message.
+        """
+        link_data = self._max_forward_link(message)
+        if link_data is None:
+            return None, None
+
+        source_chat_id = self._forward_scalar_id(
+            link_data,
+            ("chatId", "chat_id", "sourceChatId", "source_chat_id"),
+        )
+        source_message_id = self._forward_scalar_id(
+            link_data,
+            ("messageId", "message_id", "msgId", "msg_id"),
+        )
+
+        inline_candidates: list[Any] = []
+        for key in (
+            "message",
+            "forwardedMessage",
+            "forwarded_message",
+            "linkedMessage",
+            "linked_message",
+            "originalMessage",
+            "original_message",
+        ):
+            value = link_data.get(key)
+            if value is not None:
+                inline_candidates.append(value)
+
+        messages = link_data.get("messages")
+        if isinstance(messages, (list, tuple)):
+            inline_candidates.extend(messages)
+
+        # Some wire variants put text/attaches directly into the link object.
+        if any(key in link_data for key in ("text", "attaches", "attachments")):
+            inline_candidates.append(link_data)
+
+        for candidate in inline_candidates:
+            candidate_data = self._reply_mapping(candidate) or {}
+            if source_chat_id is None:
+                source_chat_id = self._forward_scalar_id(
+                    candidate_data,
+                    ("chatId", "chat_id", "sourceChatId", "source_chat_id"),
+                )
+            if source_message_id is None:
+                source_message_id = self._forward_scalar_id(
+                    candidate_data,
+                    ("messageId", "message_id", "msgId", "msg_id", "id"),
+                )
+            forwarded = self._coerce_forwarded_message(
+                candidate,
+                source_chat_id=source_chat_id,
+                source_message_id=source_message_id,
+                fallback_message=message,
+            )
+            if forwarded is not None and (
+                str(getattr(forwarded, "text", "") or "").strip()
+                or (getattr(forwarded, "attaches", None) or [])
+            ):
+                return forwarded, link_data
+
+        if source_chat_id is not None and source_message_id is not None:
+            try:
+                forwarded = await source.max_client.get_message(
+                    source_chat_id,
+                    source_message_id,
+                )
+            except Exception:
+                log.debug(
+                    "Не удалось получить исходное MAX forward message: "
+                    "target_chat=%s source_chat=%s source_message=%s",
+                    self.chat_id,
+                    source_chat_id,
+                    source_message_id,
+                    exc_info=True,
+                )
+            else:
+                if forwarded is not None:
+                    return forwarded, link_data
+
+        log.warning(
+            "MAX forward не удалось разрешить: chat=%s message=%s link_keys=%s",
+            self.chat_id,
+            getattr(message, "id", None),
+            sorted(str(key) for key in link_data),
+        )
+        return None, link_data
+
+    async def _resolve_forward_sender_name(
+        self,
+        source: "User",
+        forwarded: MaxMessage | None,
+        link_data: dict[str, Any] | None,
+    ) -> str | None:
+        """Resolve the original author displayed by MAX for a forward."""
+        containers: list[dict[str, Any]] = []
+        if link_data:
+            containers.append(link_data)
+        if forwarded is not None:
+            forwarded_data = self._reply_mapping(forwarded)
+            if forwarded_data:
+                containers.append(forwarded_data)
+
+        for data in containers:
+            for key in (
+                "senderName",
+                "sender_name",
+                "authorName",
+                "author_name",
+                "fromName",
+                "from_name",
+            ):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+
+            for key in ("sender", "author", "from", "user"):
+                value = data.get(key)
+                value_data = self._reply_mapping(value)
+                name = self._display_name_from_info(value_data or value)
+                if name:
+                    return name
+
+        sender_id = getattr(forwarded, "sender", None) if forwarded is not None else None
+        if sender_id is None and link_data:
+            sender_id = self._forward_scalar_id(
+                link_data,
+                ("senderId", "sender_id", "authorId", "author_id", "fromId", "from_id"),
+            )
+            if sender_id is None:
+                sender_id = self._forward_scalar_id(
+                    link_data,
+                    ("sender", "author", "from", "user"),
+                )
+        if sender_id is not None:
+            try:
+                info = await source.max_client.get_user_info(int(sender_id))
+            except Exception:
+                log.debug(
+                    "Не удалось получить автора пересланного MAX-сообщения %s",
+                    sender_id,
+                    exc_info=True,
+                )
+            else:
+                name = self._display_name_from_info(info)
+                if name:
+                    return name
+            return f"MAX {sender_id}"
+
+        return None
+
     async def _matrix_reply_target(self, message) -> EventID | None:
         reply_to_max = self._max_reply_id(message)
         if not reply_to_max:
@@ -749,7 +1102,10 @@ class Portal(BasePortal):
                 if puppet is not None:
                     try:
                         user_info = await source.max_client.get_user_info(int(sender_max_id))
-                        profile_changes |= await puppet.update_info(user_info)
+                        profile_changes |= await puppet.update_info(
+                            user_info,
+                            avatar_loader=source.max_client.download_avatar,
+                        )
                     except Exception:
                         log.exception("Не удалось обновить профиль MAX user %s", sender_max_id)
 
@@ -788,7 +1144,10 @@ class Portal(BasePortal):
                     if puppet is not None:
                         try:
                             user_info = await source.max_client.get_user_info(int(sender_max_id))
-                            profile_changes |= await puppet.update_info(user_info)
+                            profile_changes |= await puppet.update_info(
+                                user_info,
+                                avatar_loader=source.max_client.download_avatar,
+                            )
                         except Exception:
                             log.exception("Не удалось обновить профиль MAX user %s", sender_max_id)
                 if puppet is None:
@@ -823,8 +1182,11 @@ class Portal(BasePortal):
         # still needs to join the remote sender before sending the event.
         if not self.is_direct and not group_relay:
             await send_intent.ensure_joined(self.mxid)
-        elif self.is_direct and "phone" in profile_changes:
-            await self.sync_dm_contact_topic(puppet, clear_if_missing=True)
+        elif self.is_direct:
+            if "phone" in profile_changes:
+                await self.sync_dm_contact_topic(puppet, clear_if_missing=True)
+            if "avatar" in profile_changes:
+                await self.sync_dm_contact_avatar(puppet, clear_if_missing=True)
 
         if (
             self.is_direct
@@ -845,17 +1207,37 @@ class Portal(BasePortal):
             await self.save()
 
         reply_to_event = await self._matrix_reply_target(message)
+        forwarded_message, forward_link = await self._resolve_forwarded_message(
+            source,
+            message,
+        )
+        content_message = forwarded_message or message
+        forward_sender_name = (
+            await self._resolve_forward_sender_name(
+                source,
+                forwarded_message,
+                forward_link,
+            )
+            if forward_link is not None
+            else None
+        )
+        forward_label = (
+            f"Переслано от {forward_sender_name}"
+            if forward_sender_name
+            else "Пересланное сообщение"
+        )
         primary_sent = False
         relay_header_sent = False
 
-        message_text = str(getattr(message, "text", "") or "").strip()
-        attachments = getattr(message, "attaches", None) or []
+        message_text = str(getattr(content_message, "text", "") or "").strip()
+        attachments = getattr(content_message, "attaches", None) or []
         log_text = message_text
         if len(log_text) > 2000:
             log_text = f"{log_text[:2000]}… <обрезано, всего {len(message_text)} символов>"
         log.info(
             "MAX→Matrix: account=%s phone=%s chat=%s message=%s sender=%s "
-            "sender_name=%r relay=%s reply_max=%s reply_event=%s text=%r attachments=%s",
+            "sender_name=%r relay=%s reply_max=%s reply_event=%s "
+            "forwarded=%s forward_sender=%r text=%r attachments=%s",
             source.mxid,
             getattr(source, "max_phone", None) or "неизвестен",
             self.chat_id,
@@ -865,11 +1247,18 @@ class Portal(BasePortal):
             group_relay,
             self._max_reply_id(message),
             reply_to_event,
+            forward_link is not None,
+            forward_sender_name,
             log_text,
             [type(attachment).__name__ for attachment in attachments],
         )
         if message_text:
-            body = f"{sender_name}: {message_text}" if group_relay else message_text
+            bridged_text = (
+                f"{forward_label}\n\n{message_text}"
+                if forward_link is not None
+                else message_text
+            )
+            body = f"{sender_name}: {bridged_text}" if group_relay else bridged_text
             content = TextMessageEventContent(
                 msgtype=MessageType.TEXT,
                 body=body,
@@ -887,11 +1276,31 @@ class Portal(BasePortal):
 
         for attachment in attachments:
             try:
-                media = await source.max_client.download_attachment(
-                    message,
-                    attachment,
-                    max_size=self._media_max_size(),
-                )
+                try:
+                    media = await source.max_client.download_attachment(
+                        content_message,
+                        attachment,
+                        max_size=self._media_max_size(),
+                    )
+                except Exception:
+                    if content_message is message:
+                        raise
+                    # Forwarded attachments are represented differently by
+                    # MAX clients. Some attachment IDs are downloadable only
+                    # with the new forwarded message ID, not the source ID.
+                    log.debug(
+                        "Повторяю загрузку MAX forward attachment через "
+                        "целевое message ID: chat=%s message=%s attachment=%s",
+                        self.chat_id,
+                        max_message_id,
+                        type(attachment).__name__,
+                        exc_info=True,
+                    )
+                    media = await source.max_client.download_attachment(
+                        message,
+                        attachment,
+                        max_size=self._media_max_size(),
+                    )
                 if media is None:
                     log.debug("Неподдерживаемое вложение MAX: %s", type(attachment).__name__)
                     continue
@@ -899,10 +1308,18 @@ class Portal(BasePortal):
                 # Media event bodies are not shown as captions by every Matrix
                 # client. For attachment-only group messages, send one compact
                 # sender header without making it the reply target.
-                if group_relay and not message_text and not relay_header_sent:
+                if not message_text and not relay_header_sent and (
+                    group_relay or forward_link is not None
+                ):
+                    if group_relay and forward_link is not None:
+                        header_body = f"{sender_name}: {forward_label}"
+                    elif group_relay:
+                        header_body = f"{sender_name}: вложение"
+                    else:
+                        header_body = forward_label
                     header = TextMessageEventContent(
                         msgtype=MessageType.NOTICE,
-                        body=f"{sender_name}: вложение",
+                        body=header_body,
                     )
                     await self._send_max_content_to_matrix(
                         send_intent,
@@ -976,6 +1393,23 @@ class Portal(BasePortal):
                     type(attachment).__name__,
                 )
 
+        if forward_link is not None and not primary_sent:
+            # Never silently drop a forward when the source message cannot be
+            # fetched or contains an unsupported attachment type.
+            content = TextMessageEventContent(
+                msgtype=MessageType.NOTICE,
+                body=f"{sender_name}: {forward_label}" if group_relay else forward_label,
+            )
+            await self._send_max_content_to_matrix(
+                send_intent,
+                content,
+                max_message_id=max_message_id,
+                reply_to=reply_to_event,
+                primary=True,
+                sender_max_id=sender_max_id,
+                sender_name=sender_name,
+            )
+
     async def create_matrix_room(
         self,
         source: "User",
@@ -1015,6 +1449,7 @@ class Portal(BasePortal):
         self.mxid = room_id
         if self.is_direct and dm_puppet is not None:
             await self.sync_dm_contact_topic(dm_puppet)
+            await self.sync_dm_contact_avatar(dm_puppet)
         await self.save()
         Portal.by_mxid[room_id] = self
         return room_id
