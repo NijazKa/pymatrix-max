@@ -66,5 +66,19 @@ docker exec mautrix-max ffmpeg -version | head -1
 
 ## Реакция из MAX не появляется в Matrix
 
-Известное ограничение: MAX-клиент может не прислать reaction push frame. Постоянный
-polling намеренно не используется, чтобы не создавать нагрузку.
+Проверьте в логе `MAX reaction snapshot` и `MAX -> Matrix reaction`. Мост
+обрабатывает входящие снимки MAX, включая удаление реакции. Постоянный polling
+не используется.
+
+## Файл MAX не появляется в Matrix из-за ошибки сертификата
+
+Если в логе для `fd*.oneme.ru` есть `unable to get local issuer certificate`,
+проверьте доверие внутри контейнера:
+
+```bash
+docker exec mautrix-max python tools/check_media_tls_live.py
+```
+
+Ожидается `TLS verified` для `fd2.oneme.ru` и `a.oneme.ru`. Проверка выполняет
+только TLS-рукопожатия. Файлы, которые не скачались до исправления, нужно
+переслать заново.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from mautrix.bridge import BaseMatrixHandler
 from mautrix.types import ReactionEvent, RedactionEvent, RelationType
+from pymax.exceptions import ApiError
 
 from . import db as db_module
 from .portal import Portal
@@ -24,6 +25,8 @@ class MatrixHandler(BaseMatrixHandler):
 
     @staticmethod
     async def allow_bridging_message(user: "User", portal: "Portal") -> bool:
+        if portal.is_direct and portal.receiver != user.mxid:
+            return False
         if not await user.is_logged_in():
             return False
         if await db_module.BlockedChat.is_blocked(user.mxid, str(portal.chat_id)):
@@ -71,12 +74,23 @@ class MatrixHandler(BaseMatrixHandler):
             if portal is None or user is None:
                 return
 
-            await portal.handle_matrix_reaction(
-                sender=user,
-                target_event_id=relates_to.event_id,
-                reaction=str(relates_to.key),
-                reaction_event_id=evt.event_id,
-            )
+            try:
+                await portal.handle_matrix_reaction(
+                    sender=user,
+                    target_event_id=relates_to.event_id,
+                    reaction=str(relates_to.key),
+                    reaction_event_id=evt.event_id,
+                )
+            except ApiError as exc:
+                self.log.exception("MAX rejected Matrix reaction %s", evt.event_id)
+                try:
+                    await portal.main_intent.send_notice(
+                        evt.room_id,
+                        "Не удалось передать реакцию в MAX: " + (exc.error or "ошибка API")
+                        + ". Реакция пока осталась только в Matrix.",
+                    )
+                except Exception:
+                    self.log.exception("Cannot send reaction failure notice")
             return
 
         if isinstance(evt, RedactionEvent):

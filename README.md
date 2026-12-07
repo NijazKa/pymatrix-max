@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml/badge.svg)](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml)
 [![Лицензия MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Версия](https://img.shields.io/badge/version-0.12.0-orange.svg)](CHANGELOG.md)
+[![Версия](https://img.shields.io/badge/version-0.13.0%2Bpymax250.6-orange.svg)](CHANGELOG.md)
 
 Неофициальный многопользовательский мост **Matrix ↔ MAX** на Python. Мост построен на
 [`mautrix-python`](https://github.com/mautrix/python) и использует vendored-версию
@@ -22,7 +22,7 @@
 | Аудио и голосовые сообщения | ✅ | ✅ |
 | Файлы | ✅ | ✅ |
 | Ответы/цитирование | ✅ | ✅ |
-| Реакции | ✅ | ⚠️ экспериментально |
+| Реакции | ✅ | ✅, в группах со счётчиками |
 | Личные чаты по номеру | ✅ | — |
 | Группы и каналы | ✅ | ✅ |
 | Вступление по ссылке | ✅ | — |
@@ -102,7 +102,7 @@ docker compose logs -f mautrix-max
 ## Требования
 
 - Synapse с доступом к Application Service configuration;
-- Python 3.10+ или Docker;
+- Python 3.11+ или Docker;
 - Linux;
 - `ffmpeg` для входящих DASH-видео;
 - постоянный каталог `data/` для БД, конфигурации и MAX-сессий.
@@ -112,7 +112,7 @@ docker compose logs -f mautrix-max
 - сквозное шифрование Matrix не поддерживается;
 - нет синхронизации старой истории;
 - редактирование и удаление сообщений не мостятся;
-- MAX → Matrix реакции зависят от push-событий протокола и могут не приходить;
+- для групп MAX передаёт счётчики реакций без авторов;
 - inline-клавиатуры и часть служебных вложений MAX не отображаются;
 - double puppeting не реализован;
 - публикация в канал из Matrix зависит от прав MAX-аккаунта.

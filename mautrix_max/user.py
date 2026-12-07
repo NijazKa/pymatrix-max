@@ -533,6 +533,22 @@ class User(BaseUser):
         error_text = str(error)
         phone = self.max_client.phone if self.max_client is not None else self.max_phone
         token_invalid = "FAIL_LOGIN_TOKEN" in error_text
+        client_unsupported = (
+            "client.unsupported-version" in error_text
+            or "Unsupported client version" in error_text
+        )
+
+        if client_unsupported:
+            notice = (
+                "MAX отклонил версию клиента (`client.unsupported-version`). "
+                "Обновите pymatrix-max/PyMax и повторите `login <телефон>`."
+            )
+            if self.management_room:
+                try:
+                    await self._bot_intent().send_notice(self.management_room, notice)
+                except Exception:
+                    log.exception("Не удалось уведомить %s об устаревшей версии MAX-клиента", self.mxid)
+            return
 
         if token_invalid:
             # The server has explicitly rejected this token. Keep the management

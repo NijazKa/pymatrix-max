@@ -1,9 +1,9 @@
 [project]
 name = "pymatrix-max"
-version = "0.12.0"
+version = "0.13.0+pymax250.6"
 description = "Неофициальный многопользовательский мост Matrix ↔ MAX на базе mautrix-python и PyMax."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "NijazKa" }]
 keywords = ["matrix", "max", "bridge", "mautrix", "messenger"]
@@ -13,17 +13,18 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Communications :: Chat",
 ]
 dependencies = [
+    "Pillow==13.0.0",
+    "pillow-heif==1.9.0",
     "mautrix>=0.21.1,<0.22",
     "aiohttp>=3.13.5,<4",
     "aiofiles>=25.1.0",
     "msgpack>=1.1.2",
-    "tomli>=2.0.1; python_version < '3.11'",
     "pydantic>=2.10.0,<3",
     "python-socks[asyncio]>=2.8.1",
     "qrcode>=8.2",
@@ -57,5 +58,5 @@ where = [".", "vendor/pymax/src"]
 include = ["mautrix_max*", "pymax*"]
 
 [tool.setuptools.package-data]
-mautrix_max = ["example-config.yaml", "licenses/*"]
-pymax = ["py.typed"]
+mautrix_max = ["example-config.yaml", "licenses/*", "certs/*.crt"]
+pymax = ["py.typed", "_data/*.json", "_data/*.crt"]

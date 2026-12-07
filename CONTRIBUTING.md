@@ -24,6 +24,10 @@ python -m pip install --no-build-isolation -e .
 python -m compileall -q mautrix_max vendor/pymax/src/pymax
 python -m pip check
 python tools/check_release.py
+python tools/check_pymax250.py
+python tools/check_heic.py
+python tools/check_reactions.py
+python tools/check_media_tls.py
 ```
 
 ## Pull request
@@ -43,7 +47,7 @@ python tools/check_release.py
 
 ## Стиль
 
-- Python 3.10+;
+- Python 3.11+;
 - четыре пробела;
 - понятные имена и type hints для новых публичных методов;
 - сообщения пользователю и документация — на русском;

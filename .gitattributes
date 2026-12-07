@@ -3,4 +3,6 @@
 *.jpg binary
 *.jpeg binary
 *.gif binary
+*.heic binary
+*.avif binary
 vendor/pymax/** linguist-vendored

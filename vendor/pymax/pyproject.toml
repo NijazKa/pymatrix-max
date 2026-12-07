@@ -1,6 +1,6 @@
 [project]
 name = "maxapi-python"
-version = "2.3.1"
+version = "2.5.0"
 description = "Python wrapper для API мессенджера Max"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -79,10 +79,19 @@ dev = [
   {include-group = "docs"},
   {include-group = "test"},
   "pre-commit>=4.0.0",
-  "twine>=5.0.0",
+  "twine>=7.0.0",
   "pyright>=1.1.390",
   "ruff>=0.8.0",
 ]
+
+[project.optional-dependencies]
+video = [
+  "tinytag>=2.2.1",
+]
+dishka = [
+    "dishka>=1.10.1",
+]
+
 
 [tool.uv]
 package = true

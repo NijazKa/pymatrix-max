@@ -11,7 +11,7 @@ class Reaction:
     """Mapping and state for a Matrix/MAX reaction.
 
     ``origin`` is ``matrix`` when a real Matrix user created the reaction and
-    ``max`` when the bridge mirrored a remote MAX reaction into Matrix.
+    ``max`` for a DM contact's reaction, or ``max_group`` for a bot counter.
     MAX supports one active reaction per account and message, therefore old
     mappings are retained as inactive so later Matrix redactions don't remove
     a newer reaction accidentally.
@@ -89,6 +89,33 @@ class Reaction:
             origin,
         )
         return cls._from_row(row) if row else None
+
+    @classmethod
+    async def get_all_active(
+        cls, chat_id: str, receiver: UserID | None, max_message_id: str,
+        sender_mxid: UserID, origin: str,
+    ) -> list["Reaction"]:
+        rows = await cls.db.fetch(
+            "SELECT mx_event, mx_room, target_mx_event, chat_id, receiver, "
+            "max_message_id, sender_mxid, reaction, origin, active "
+            "FROM reaction_map WHERE chat_id=$1 AND receiver=$2 "
+            "AND max_message_id=$3 AND sender_mxid=$4 AND origin=$5 AND active=TRUE",
+            chat_id, cls._receiver_key(receiver), max_message_id, sender_mxid, origin,
+        )
+        return [cls._from_row(row) for row in rows]
+
+    @classmethod
+    async def is_group_counter(
+        cls, chat_id: str, receiver: UserID | None, max_message_id: str,
+        sender_mxid: UserID, reaction: str,
+    ) -> bool:
+        # Include retired counters: a client can click an older, cached badge.
+        return bool(await cls.db.fetchval(
+            "SELECT 1 FROM reaction_map WHERE chat_id=$1 AND receiver=$2 "
+            "AND max_message_id=$3 AND sender_mxid=$4 AND reaction=$5 "
+            "AND origin='max_group' LIMIT 1",
+            chat_id, cls._receiver_key(receiver), max_message_id, sender_mxid, reaction,
+        ))
 
     @classmethod
     async def deactivate_active(

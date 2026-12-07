@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
 
     steps:
       - name: Checkout
@@ -29,7 +29,7 @@ jobs:
       - name: System dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libmagic1 libpq-dev
+          sudo apt-get install -y ca-certificates ffmpeg libmagic1 libpq-dev
 
       - name: Install bridge
         run: |
@@ -52,6 +52,13 @@ jobs:
 
       - name: Dependency check
         run: python -m pip check
+
+      - name: Offline bridge regressions
+        run: |
+          python tools/check_pymax250.py
+          python tools/check_heic.py
+          python tools/check_reactions.py
+          python tools/check_media_tls.py
 
       - name: Public release audit
         run: python tools/check_release.py

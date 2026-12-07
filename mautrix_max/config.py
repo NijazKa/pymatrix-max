@@ -13,7 +13,9 @@ class Config(BaseBridgeConfig):
         copy("bridge.displayname_template")
         copy("bridge.max.session_dir")
         copy("bridge.group_messages_via_bot")
-        copy("bridge.media.max_size")
+        copy("bridge.version_check.enabled")
+        copy("bridge.version_check.interval_hours")
+        copy("bridge.version_check.initial_delay_seconds")
         copy("bridge.permissions")
 
         copy("max.device_type")

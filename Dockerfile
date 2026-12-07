@@ -1,35 +1,48 @@
 FROM python:3.11-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_DEFAULT_TIMEOUT=600
-
+# PyMax устанавливается из проверенной локальной копии vendor/pymax.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        build-essential \
-        ffmpeg \
-        libmagic1 \
-        libpq-dev \
+    && apt-get install -y --no-install-recommends ca-certificates git build-essential libpq-dev libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Внутреннее имя и путь сохранены для совместимости с существующими
-# registration.yaml, volume paths и production-конфигами.
 WORKDIR /opt/mautrix-max
 
-COPY pyproject.toml README.md LICENSE ./
-COPY mautrix_max ./mautrix_max
-COPY vendor/pymax/src/pymax ./vendor/pymax/src/pymax
+COPY vendor/pymax ./vendor/pymax
+RUN pip install --no-cache-dir ./vendor/pymax
+# MAX может отдавать видео как MPEG-DASH manifest; ffmpeg собирает сегменты в MP4.
+# Слой расположен после установки PyMax, чтобы не сбрасывать её Docker-кэш.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 
-# Vendored PyMax включается в wheel pymatrix-max. Это устраняет отдельную
-# PEP 517 сборку PyMax и уменьшает число сетевых обращений при docker build.
-RUN python -m pip install \
+COPY pyproject.toml README.md ./
+COPY mautrix_max ./mautrix_max
+
+RUN pip install \
+    --timeout 600 \
     --retries 10 \
     --no-build-isolation \
     --no-cache-dir \
-    .
+    -e .
+
+COPY tools/check_pymax250.py ./tools/check_pymax250.py
+COPY tools/check_reactions.py ./tools/check_reactions.py
+COPY tools/check_media_tls.py ./tools/check_media_tls.py
+COPY tools/check_media_tls_live.py ./tools/check_media_tls_live.py
+COPY tools/tls_fixtures ./tools/tls_fixtures
+COPY tools/check_heic.py ./tools/check_heic.py
+COPY tools/heic_fixtures ./tools/heic_fixtures
+# Offline checks run before this image can replace the existing bridge.
+RUN python tools/check_pymax250.py \
+    && python tools/check_heic.py \
+    && python tools/check_reactions.py \
+    && python tools/check_media_tls.py \
+    && python -c "from mautrix_max import commands, matrix, portal, puppet, user"
+
+# Небуферизованный вывод, чтобы `docker logs -f` показывал строки сразу,
+# а не пачками после заполнения буфера — критично для отладки
+ENV PYTHONUNBUFFERED=1
 
 VOLUME ["/opt/mautrix-max/data"]
-EXPOSE 29320
 
 CMD ["python", "-m", "mautrix_max", "-c", "/opt/mautrix-max/data/config.yaml", "-r", "/opt/mautrix-max/data/registration.yaml"]

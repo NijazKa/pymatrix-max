@@ -132,3 +132,8 @@ async def upgrade_v9(conn: Connection) -> None:
         "CREATE INDEX message_map_sender_idx "
         "ON message_map (mx_room, sender_max_id)"
     )
+
+
+@upgrade_table.register(description="Store MAX avatar source fingerprint on puppet profiles")
+async def upgrade_v10(conn: Connection) -> None:
+    await conn.execute("ALTER TABLE puppet ADD COLUMN avatar_source TEXT")

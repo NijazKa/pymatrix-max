@@ -5,9 +5,12 @@
 ```bash
 sudo apt update
 sudo apt install -y \
-  python3 python3-venv python3-dev \
+  python3 python3-venv python3-dev ca-certificates \
   build-essential libpq-dev libmagic1 ffmpeg
 ```
+
+Требуется Python 3.11 или новее. Если системный `python3` старше, используйте
+установленный отдельно Python 3.11+ во всех командах ниже.
 
 ## Установка
 
