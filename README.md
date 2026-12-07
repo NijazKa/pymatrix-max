@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml/badge.svg)](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml)
 [![Лицензия MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Версия](https://img.shields.io/badge/version-0.13.0%2Bpymax250.6-orange.svg)](CHANGELOG.md)
+[![Версия](https://img.shields.io/badge/version-0.13.2-orange.svg)](CHANGELOG.md)
 
 Неофициальный многопользовательский мост **Matrix ↔ MAX** на Python. Мост построен на
 [`mautrix-python`](https://github.com/mautrix/python) и использует vendored-версию

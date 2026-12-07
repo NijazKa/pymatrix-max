@@ -1,6 +1,6 @@
 [project]
 name = "pymatrix-max"
-version = "0.13.0+pymax250.6"
+version = "0.13.2"
 description = "Неофициальный многопользовательский мост Matrix ↔ MAX на базе mautrix-python и PyMax."
 readme = "README.md"
 requires-python = ">=3.11"

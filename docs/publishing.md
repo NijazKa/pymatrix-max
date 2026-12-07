@@ -1,70 +1,38 @@
-# Публикация первого релиза
+# Публикация релиза
 
-## Почему нужна новая Git-история
+Исходники и изменения сначала фиксируются в `main`. Раздел GitHub Releases
+обновляется отдельно: для него нужны новый тег и запись релиза. Push в `main`
+сам по себе не меняет последний опубликованный релиз.
 
-Стабильный приватный архив, из которого подготовлен публичный пакет, содержал
-runtime SQLite-базы, MAX session database, резервные копии исходников и посторонние
-артефакты. Они удалены из этого каталога, но могли остаться в старой Git-истории.
-
-Не добавляйте публичный remote к старому репозиторию. Создайте новый репозиторий из
-очищенного каталога.
-
-## Локальная проверка
+Перед публикацией проверьте, что версия совпадает в `pyproject.toml`,
+`mautrix_max/__init__.py`, `CHANGELOG.md` и заметках `docs/releases/`.
 
 ```bash
 python tools/check_release.py
-python -m compileall -q mautrix_max vendor/pymax/src/pymax
+python tools/check_pymax250.py
+python tools/check_heic.py
+python tools/check_reactions.py
+python tools/check_media_tls.py
 git status --short
 ```
 
-## Создание новой истории
+После успешного CI создайте тег на коммите релиза и отправьте его:
 
 ```bash
-rm -rf .git
-git init -b main
-git add .
-git commit -m "Initial public release v0.12.0"
-git tag -a v0.12.0 -m "pymatrix-max v0.12.0"
+git tag -a v0.13.2 -m "pymatrix-max v0.13.2"
+git push origin main
+git push origin v0.13.2
 ```
 
-## Через GitHub CLI
+Тег запускает сборку Docker-образа в GHCR по workflow
+`.github/workflows/docker-publish.yml`. Создайте GitHub Release из тега
+`v0.13.2`, вставив текст `docs/releases/v0.13.2.md`, или используйте GitHub CLI:
 
 ```bash
-gh auth login
-gh repo create NijazKa/pymatrix-max \
-  --public \
-  --source=. \
-  --remote=origin \
-  --push
-
-git push origin v0.12.0
+gh release create v0.13.2 \
+  --title "pymatrix-max v0.13.2" \
+  --notes-file docs/releases/v0.13.2.md
 ```
 
-Создайте Release из `docs/releases/v0.12.0.md`:
-
-```bash
-gh release create v0.12.0 \
-  --title "pymatrix-max v0.12.0" \
-  --notes-file docs/releases/v0.12.0.md
-```
-
-## Настройки GitHub
-
-Рекомендуемые Topics:
-
-```text
-matrix max bridge mautrix python synapse element docker
-```
-
-Описание репозитория:
-
-```text
-Неофициальный многопользовательский мост Matrix ↔ MAX на Python, mautrix и PyMax.
-```
-
-Включите:
-
-- Issues;
-- Discussions — по желанию;
-- Private vulnerability reporting;
-- branch protection для `main`: обязательный CI и запрет force-push.
+Исходный архив GitHub создаёт из тега автоматически. Каталог `data/`, токены,
+сессии MAX, резервные копии и полные диагностические логи не публикуются.
