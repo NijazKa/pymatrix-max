@@ -41,6 +41,17 @@ class Portal:
         return cls._from_row(row) if row else None
 
     @classmethod
+    async def all_direct_with_rooms(cls) -> list["Portal"]:
+        rows = await cls.db.fetch(
+            "SELECT chat_id, receiver, mxid, name, is_direct, remote_user_id, "
+            "avatar_url, avatar_source "
+            "FROM portal "
+            "WHERE is_direct=TRUE AND mxid IS NOT NULL "
+            "AND receiver IS NOT NULL AND remote_user_id IS NOT NULL"
+        )
+        return [cls._from_row(row) for row in rows]
+
+    @classmethod
     def _from_row(cls, row) -> "Portal":
         return cls(
             db=cls.db,

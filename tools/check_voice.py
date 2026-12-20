@@ -310,6 +310,7 @@ class PortalVoiceChecks(unittest.IsolatedAsyncioTestCase):
         )
         await self.row.insert()
         self.portal = Portal(self.row)
+        self.portal._owner_admin_checked = True  # DM permission tests live in check_dm_admins.py.
         self.bot = self.intent("@maxbot:test")
         self.peer = self.puppet("99", "Bob")
         self.own = self.puppet("1", "Alice")

@@ -34,6 +34,7 @@ from . import db as db_module
 from .puppet import Puppet
 from .reactions import ReactionBridge
 from .receipts import ReceiptBridge, message_timestamp
+from .mentions import add_matrix_mentions, resolve_matrix_mention_users
 from .voice import (
     add_matrix_voice_metadata,
     is_matrix_voice,
@@ -49,6 +50,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
     _reaction_locks: WeakValueDictionary = WeakValueDictionary()
     _receipt_locks: WeakValueDictionary = WeakValueDictionary()
     _avatar_locks: WeakValueDictionary = WeakValueDictionary()
+    _dm_admin_locks: WeakValueDictionary = WeakValueDictionary()
 
     chat_id: str
     receiver: UserID | None
@@ -72,6 +74,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         self._avatar_lock = self._avatar_locks.setdefault(
             (db_row.chat_id, db_row.receiver), asyncio.Lock(),
         )
+        self._dm_admin_lock = self._dm_admin_locks.setdefault(
+            (db_row.chat_id, db_row.receiver), asyncio.Lock(),
+        )
         self._db_row = db_row
         self.chat_id = db_row.chat_id
         self.receiver = db_row.receiver
@@ -81,6 +86,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         self.remote_user_id = db_row.remote_user_id
         self.avatar_url = db_row.avatar_url
         self.avatar_source = db_row.avatar_source
+        self._owner_admin_checked = False
         self.encrypted = False
         self.relay_user_id = None
         self._relay_user = None
@@ -138,6 +144,84 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         if not self.remote_user_id:
             return None
         return await Puppet.get_by_max_id(self.remote_user_id, create=False)
+
+    async def ensure_dm_owner_admin(self) -> bool:
+        """Give the Matrix owner of this DM admin power in the room.
+
+        The ghost contact creates a DM and therefore starts with power level
+        100. The invited Matrix user receives the default power level 0 and
+        cannot rename the room or change its avatar. Keep the ghost as creator
+        and co-admin, and give the human owner an equal level 100.
+        """
+        if not self.is_direct or self.mxid is None or not self.receiver:
+            return False
+        if self._owner_admin_checked:
+            return False
+        async with self._dm_admin_lock:
+            if self._owner_admin_checked:
+                return False
+            try:
+                puppet = await self.get_dm_puppet()
+                if puppet is None:
+                    log.warning(
+                        "Не найден ghost для выдачи прав в личной комнате: room=%s user=%s",
+                        self.mxid,
+                        self.receiver,
+                    )
+                    return False
+                levels = await puppet.intent.get_power_levels(
+                    self.mxid, ignore_cache=True, ensure_joined=False,
+                )
+                if levels.get_user_level(self.receiver) >= 100:
+                    self._owner_admin_checked = True
+                    return False
+                levels.set_user_level(self.receiver, 100)
+                await puppet.intent.set_power_levels(self.mxid, levels)
+            except Exception as exc:
+                log.warning(
+                    "Не удалось выдать права администратора владельцу личной комнаты: "
+                    "room=%s user=%s error=%s",
+                    self.mxid,
+                    self.receiver,
+                    type(exc).__name__,
+                )
+                log.debug("Подробности выдачи прав в DM", exc_info=True)
+                return False
+            self._owner_admin_checked = True
+            log.info(
+                "Владелец личной Matrix-комнаты получил права администратора: "
+                "room=%s user=%s",
+                self.mxid,
+                self.receiver,
+            )
+            return True
+
+    @classmethod
+    async def ensure_all_dm_admins(cls) -> tuple[int, int]:
+        """Upgrade DM rooms created before the human owner received admin power."""
+        rows = await db_module.Portal.all_direct_with_rooms()
+        checked = 0
+        granted = 0
+        for row in rows:
+            try:
+                portal = await cls.get_by_chat_id(
+                    row.chat_id,
+                    row.receiver,
+                    create=False,
+                    is_direct=True,
+                )
+                if portal is None or portal.mxid is None:
+                    continue
+                checked += 1
+                if await portal.ensure_dm_owner_admin():
+                    granted += 1
+            except Exception:
+                log.exception(
+                    "Ошибка проверки прав владельца личной комнаты: chat=%s room=%s",
+                    row.chat_id,
+                    row.mxid,
+                )
+        return checked, granted
 
     async def remember_matrix_user(self, mxid: UserID) -> None:
         """Associate a Matrix/MAX account with this shared group portal."""
@@ -1403,6 +1487,10 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             # changes arrive through MAX chat_update and periodic syncgroups,
             # so normal messages do not re-download signed icon URLs.
             await self.sync_group_avatar(source, chat_info, clear_if_missing=False)
+        if self.is_direct:
+            # New rooms are fixed during creation; existing rooms are upgraded
+            # once lazily if startup reconciliation could not reach them.
+            await self.ensure_dm_owner_admin()
 
         # The bot creates shared rooms and is already joined. In the default
         # ghost mode the author's puppet must join before sending the event,
@@ -1460,6 +1548,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
 
         message_text = str(getattr(content_message, "text", "") or "").strip()
         attachments = getattr(content_message, "attaches", None) or []
+        mention_user_ids = await resolve_matrix_mention_users(self, source, message)
         log_text = message_text
         if len(log_text) > 2000:
             log_text = f"{log_text[:2000]}… <обрезано, всего {len(message_text)} символов>"
@@ -1481,6 +1570,13 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             log_text,
             [type(attachment).__name__ for attachment in attachments],
         )
+        if mention_user_ids:
+            log.info(
+                "MAX mention mapped to Matrix users: chat=%s message=%s users=%s",
+                self.chat_id,
+                max_message_id,
+                mention_user_ids,
+            )
         if message_text:
             bridged_text = (
                 f"{forward_label}\n\n{message_text}"
@@ -1492,6 +1588,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 msgtype=MessageType.TEXT,
                 body=body,
             )
+            add_matrix_mentions(content, mention_user_ids)
             await self._send_max_content_to_matrix(
                 send_intent,
                 content,
@@ -1614,6 +1711,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                         duration_ms=media.duration_ms,
                         waveform=media.waveform,
                     )
+                if not primary_sent:
+                    add_matrix_mentions(content, mention_user_ids)
                 await self._send_max_content_to_matrix(
                     send_intent,
                     content,
@@ -1638,6 +1737,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 msgtype=MessageType.NOTICE,
                 body=f"{sender_name}: {forward_label}" if group_relay else forward_label,
             )
+            if not primary_sent:
+                add_matrix_mentions(content, mention_user_ids)
             await self._send_max_content_to_matrix(
                 send_intent,
                 content,
@@ -1687,6 +1788,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         )
         self.mxid = room_id
         if self.is_direct and dm_puppet is not None:
+            await self.ensure_dm_owner_admin()
             await self.sync_dm_contact_topic(dm_puppet)
             await self.sync_dm_contact_avatar(dm_puppet)
         await self.save()
@@ -1772,6 +1874,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         if not sender.max_client or not sender.max_client.is_ready:
             log.debug("%s не залогинен в MAX, сообщение не отправлено", sender.mxid)
             return
+        if self.is_direct:
+            await self.ensure_dm_owner_admin()
 
         reply_to_max = await self._max_reply_target(message)
         try:

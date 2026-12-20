@@ -1,1 +1,1 @@
-__version__ = "0.13.2+groupavatars.1"
+__version__ = "0.13.2+mentions.1"

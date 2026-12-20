@@ -27,6 +27,8 @@ Element / Matrix client
 DM portal связан с владельцем MAX-сессии и удалённым MAX-контактом. Matrix-комната
 содержит реального Matrix-пользователя и ghost контакта `@max_<id>:domain`.
 Bridge bot присоединяется к DM, когда нужно показать реакцию самого MAX-аккаунта.
+Создателем комнаты является ghost контакта; реальный Matrix-владелец получает
+уровень прав 100 и может менять состояние своей личной комнаты.
 
 ## Группы и каналы
 
@@ -74,6 +76,8 @@ ghost, реакция владельца MAX-аккаунта — от bridge bo
 - итог загружается в Matrix Content Repository.
 - Голосовые Matrix с MSC3245 загружаются через PyMax `Voice` как `AUDIO`;
   входящие `AudioAttachment` получают voice-флаги и waveform Matrix.
+- Упоминания MAX `USER_MENTION` сопоставляются с MAX ID аккаунтов моста и
+  передаются в Matrix как `m.mentions.user_ids` для mention-уведомлений.
 
 ## Блокировка чатов
 

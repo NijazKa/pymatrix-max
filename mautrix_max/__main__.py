@@ -85,6 +85,15 @@ class MaxBridge(Bridge):
                 "Matrix -> MAX read receipts disabled: set appservice.ephemeral_events=true "
                 "and enable receive_ephemeral in Synapse's appservice registration"
             )
+        try:
+            checked, granted = await Portal.ensure_all_dm_admins()
+            self.log.info(
+                "Проверка прав владельцев личных комнат: проверено=%d выдано=%d",
+                checked,
+                granted,
+            )
+        except Exception:
+            self.log.exception("Не удалось проверить права владельцев личных комнат")
         users = await User.all_logged_in()
         self.log.info("Восстанавливаю PyMax-клиенты для %d пользователей", len(users))
         for user in users:

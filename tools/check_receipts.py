@@ -45,6 +45,7 @@ class ReceiptChecks(unittest.IsolatedAsyncioTestCase):
         self.row = db.Portal(self.database, "42", "@alice:test", "!room:test", "Bob", True, "99")
         await self.row.insert()
         self.portal = Portal(self.row)
+        self.portal._owner_admin_checked = True  # DM permission tests live in check_dm_admins.py.
         self.bot = self.intent("@maxbot:test")
         self.peer = self.puppet("99", "Bob")
         self.own = self.puppet("1", "Alice")
