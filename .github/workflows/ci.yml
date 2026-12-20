@@ -64,6 +64,7 @@ jobs:
           python tools/check_voice.py
           python tools/check_dm_admins.py
           python tools/check_mentions.py
+          python tools/check_edits.py
           python tools/check_media_tls.py
 
       - name: Public release audit

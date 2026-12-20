@@ -45,6 +45,7 @@ from .voice import matrix_waveform_from_max, ogg_opus_duration_ms, positive_dura
 log = logging.getLogger("mau.max.client")
 
 MessageHandler = Callable[[Message], Awaitable[None]]
+EditHandler = Callable[[Message], Awaitable[None]]
 ReadyHandler = Callable[[], Awaitable[None]]
 ErrorHandler = Callable[[Exception], Awaitable[None]]
 ReactionHandler = Callable[[ReactionUpdateEvent], Awaitable[None]]
@@ -302,6 +303,10 @@ class DownloadedMaxMedia:
         return len(self.data)
 
 
+class MaxEditError(RuntimeError):
+    """The MAX message cannot be safely edited by the bridge."""
+
+
 class MaxClientWrapper:
     """Обёртка над одним long-running клиентом PyMax."""
 
@@ -319,6 +324,7 @@ class MaxClientWrapper:
         sms_code_provider=None,
         password_provider=None,
         on_message_read: ReadHandler | None = None,
+        on_message_edit: EditHandler | None = None,
     ) -> None:
         self.phone = phone
         self.work_dir = work_dir
@@ -376,6 +382,7 @@ class MaxClientWrapper:
         self._on_reaction_update_cb = on_reaction_update
         self._on_chat_update_cb = on_chat_update
         self._on_message_read_cb = on_message_read
+        self._on_message_edit_cb = on_message_edit
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
         self._last_error: Exception | None = None
@@ -385,6 +392,7 @@ class MaxClientWrapper:
 
         self.client.on_start()(self._handle_start)
         self.client.on_message()(self._handle_message)
+        self.client.on_message_edit()(self._handle_message_edit)
         self.client.on_reaction_update()(self._handle_reaction_update)
         self.client.on_chat_update()(self._handle_chat_update)
         self.client.on_message_read()(self._handle_message_read)
@@ -514,10 +522,30 @@ class MaxClientWrapper:
                 log.exception("Не удалось обработать успешный запуск PyMax для %s", self.phone)
 
     async def _handle_message(self, message: Message, client: Client) -> None:
+        status = getattr(message, "status", None)
+        status = getattr(status, "value", status)
+        if str(status or "").upper() == "EDITED" and self._on_message_edit_cb is not None:
+            # Current PyMax routes EDITED messages through on_message_edit.
+            # Keep older/alternate wire shapes from treating an edit as new.
+            await self._handle_message_edit(message, client)
+            return
         try:
             await self._on_message_cb(message)
         except Exception:
             log.exception("Ошибка при обработке входящего сообщения из MAX")
+
+    async def _handle_message_edit(self, message: Message, client: Client) -> None:
+        if self._on_message_edit_cb is None:
+            log.debug(
+                "MAX edit not handled: no callback; chat=%s message=%s",
+                getattr(message, "chat_id", None),
+                getattr(message, "id", None),
+            )
+            return
+        try:
+            await self._on_message_edit_cb(message)
+        except Exception:
+            log.exception("Ошибка при обработке редактирования сообщения MAX")
 
     async def _handle_message_read(self, event: MessageReadEvent, client: Client) -> None:
         log.info(
@@ -806,6 +834,66 @@ class MaxClientWrapper:
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Некорректный MAX message ID: {message_id!r}") from exc
         return await self.client.get_message(chat_id, numeric_message_id)
+
+    async def edit_message(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+    ) -> Message | None:
+        """Edit a text-only MAX message without risking its attachments.
+
+        PyMax's ``edit_message`` always sends an ``attachments`` list and an
+        empty list removes existing MAX attachments. Until the bridge can
+        safely replay the original attachment payloads, refuse messages that
+        have any. Returned SHARE previews count as attachments too.
+        """
+        self._ensure_ready()
+        if not text:
+            raise MaxEditError(
+                "MAX не позволяет сохранить пустой текст: введите новый текст сообщения."
+            )
+        current = await self.client.get_message(chat_id, message_id)
+        if current is None:
+            raise MaxEditError(
+                "Исходное сообщение не найдено в MAX; оно могло быть удалено."
+            )
+        attachments = getattr(current, "attaches", None) or []
+        if attachments:
+            kinds = sorted({
+                str(getattr(getattr(item, "type", None), "value", None)
+                    or getattr(item, "type", None)
+                    or type(item).__name__)
+                for item in attachments
+            })
+            log.warning(
+                "Matrix edit refused for MAX message with attachments: "
+                "chat=%s message=%s kinds=%s",
+                chat_id,
+                message_id,
+                ",".join(kinds),
+            )
+            raise MaxEditError(
+                "В MAX это сообщение содержит вложения; редактирование из Matrix "
+                "пока поддерживается только для текстовых сообщений, чтобы не удалить вложения."
+            )
+        link = getattr(current, "link", None)
+        link_type = (
+            link.get("type") if isinstance(link, dict) else getattr(link, "type", None)
+        )
+        link_type = getattr(link_type, "value", link_type)
+        if (
+            str(link_type or "").upper() == "FORWARD"
+            or type(link).__name__ == "ForwardLink"
+        ):
+            raise MaxEditError(
+                "Пересланные сообщения MAX нельзя редактировать; отправьте новое сообщение."
+            )
+        return await self.client.edit_message(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+        )
 
     async def send_media(
         self,

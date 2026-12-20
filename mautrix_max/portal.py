@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import mimetypes
 from pathlib import Path
@@ -31,6 +32,7 @@ from mautrix.types import (
 from pymax import Message as MaxMessage
 
 from . import db as db_module
+from .edits import EditBridge
 from .puppet import Puppet
 from .reactions import ReactionBridge
 from .receipts import ReceiptBridge, message_timestamp
@@ -44,13 +46,20 @@ from .voice import (
 log = logging.getLogger("mau.portal")
 
 
-class Portal(ReceiptBridge, ReactionBridge, BasePortal):
+def _message_type_value(value) -> str | None:
+    if value is None:
+        return None
+    return str(getattr(value, "value", value))
+
+
+class Portal(ReceiptBridge, ReactionBridge, EditBridge, BasePortal):
     by_chat_id: dict[tuple[str, str | None], "Portal"] = {}
     by_mxid: dict[RoomID, "Portal"] = {}
     _reaction_locks: WeakValueDictionary = WeakValueDictionary()
     _receipt_locks: WeakValueDictionary = WeakValueDictionary()
     _avatar_locks: WeakValueDictionary = WeakValueDictionary()
     _dm_admin_locks: WeakValueDictionary = WeakValueDictionary()
+    _edit_locks: WeakValueDictionary = WeakValueDictionary()
 
     chat_id: str
     receiver: UserID | None
@@ -75,6 +84,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             (db_row.chat_id, db_row.receiver), asyncio.Lock(),
         )
         self._dm_admin_lock = self._dm_admin_locks.setdefault(
+            (db_row.chat_id, db_row.receiver), asyncio.Lock(),
+        )
+        self._edit_lock = self._edit_locks.setdefault(
             (db_row.chat_id, db_row.receiver), asyncio.Lock(),
         )
         self._db_row = db_row
@@ -1306,6 +1318,10 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         sender_max_id: str | None = None,
         sender_name: str | None = None,
         max_timestamp: int | None = None,
+        origin: str | None = None,
+        sender_mxid: str | None = None,
+        mx_msgtype: str | None = None,
+        mention_user_ids: list[str] | None = None,
     ) -> None:
         if not self.mxid:
             raise RuntimeError("Нельзя сохранить mapping до создания Matrix-комнаты")
@@ -1320,6 +1336,14 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             sender_max_id=sender_max_id,
             sender_name=sender_name,
             max_timestamp=max_timestamp,
+            origin=origin,
+            sender_mxid=sender_mxid,
+            mx_msgtype=mx_msgtype,
+            matrix_mentions=(
+                json.dumps(sorted(set(mention_user_ids)), ensure_ascii=False)
+                if mention_user_ids is not None
+                else None
+            ),
         ).insert()
         await self.flush_max_receipts()
 
@@ -1334,6 +1358,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         sender_max_id: str | None = None,
         sender_name: str | None = None,
         max_timestamp: int | None = None,
+        mention_user_ids: list[str] | None = None,
     ) -> EventID:
         if reply_to:
             content.set_reply(reply_to)
@@ -1345,6 +1370,10 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             sender_max_id=sender_max_id,
             sender_name=sender_name,
             max_timestamp=max_timestamp,
+            origin="max",
+            sender_mxid=str(intent.mxid),
+            mx_msgtype=_message_type_value(content.msgtype),
+            mention_user_ids=mention_user_ids if primary else None,
         )
         return event_id
 
@@ -1598,6 +1627,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 sender_max_id=sender_max_id,
                 sender_name=sender_name,
                 max_timestamp=message_timestamp(message),
+                mention_user_ids=mention_user_ids,
             )
             primary_sent = True
 
@@ -1722,6 +1752,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                     sender_max_id=sender_max_id,
                     sender_name=sender_name,
                     max_timestamp=message_timestamp(message),
+                    mention_user_ids=mention_user_ids if not primary_sent else None,
                 )
                 primary_sent = True
             except Exception:
@@ -1748,6 +1779,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 sender_max_id=sender_max_id,
                 sender_name=sender_name,
                 max_timestamp=message_timestamp(message),
+                mention_user_ids=mention_user_ids,
             )
 
     async def create_matrix_room(
@@ -1840,7 +1872,14 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             log.warning("Некорректный MAX message ID в БД: %r", mapped.max_message_id)
             return None
 
-    async def _store_outgoing_mapping(self, event_id: EventID, sent_message) -> None:
+    async def _store_outgoing_mapping(
+        self,
+        event_id: EventID,
+        sent_message,
+        *,
+        sender_mxid: str | None = None,
+        mx_msgtype: str | None = None,
+    ) -> None:
         max_message_id = getattr(sent_message, "id", None)
         if max_message_id is None:
             log.warning(
@@ -1855,6 +1894,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             primary=True,
             sender_max_id=str(sent_message.sender) if getattr(sent_message, "sender", None) is not None else None,
             max_timestamp=message_timestamp(sent_message),
+            origin="matrix",
+            sender_mxid=sender_mxid,
+            mx_msgtype=mx_msgtype,
         )
 
     async def handle_matrix_message(
@@ -1890,7 +1932,12 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 text=message.body,
                 reply_to=reply_to_max,
             )
-            await self._store_outgoing_mapping(event_id, sent_message)
+            await self._store_outgoing_mapping(
+                event_id,
+                sent_message,
+                sender_mxid=sender.mxid,
+                mx_msgtype=_message_type_value(msgtype),
+            )
             return
 
         if not getattr(msgtype, "is_media", False):
@@ -1952,4 +1999,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             reply_to=reply_to_max,
             duration_ms=voice_duration,
         )
-        await self._store_outgoing_mapping(event_id, sent_message)
+        await self._store_outgoing_mapping(
+            event_id,
+            sent_message,
+            sender_mxid=sender.mxid,
+            mx_msgtype=_message_type_value(msgtype),
+        )

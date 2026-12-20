@@ -351,7 +351,7 @@ class GroupAvatarMigrationChecks(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row.avatar_url)
             self.assertIsNone(row.avatar_source)
             self.assertEqual(
-                (await database.fetchrow("SELECT version FROM version"))["version"], 12,
+                (await database.fetchrow("SELECT version FROM version"))["version"], 13,
             )
             row.avatar_url = "mxc://test/group-avatar"
             row.avatar_source = "url:abc"

@@ -635,6 +635,7 @@ class User(BaseUser):
             phone=phone,
             work_dir=work_dir,
             on_message=self.handle_max_message,
+            on_message_edit=self.handle_max_message_edit,
             on_ready=self.handle_max_ready,
             on_error=self.handle_max_error,
             on_reaction_update=self.handle_max_reaction_update,
@@ -670,6 +671,7 @@ class User(BaseUser):
             phone=self.max_phone,
             work_dir=self._max_session_work_dir(),
             on_message=self.handle_max_message,
+            on_message_edit=self.handle_max_message_edit,
             on_ready=self.handle_max_ready,
             on_error=self.handle_max_error,
             on_reaction_update=self.handle_max_reaction_update,
@@ -981,3 +983,73 @@ class User(BaseUser):
                 reason="Сообщение из общей MAX-группы или канала",
             )
         await portal.handle_max_message(self, message, chat_info=chat_info)
+
+    async def handle_max_message_edit(self, message) -> None:
+        """Route an edited MAX message to an existing portal without creating rooms."""
+        from .portal import Portal
+
+        chat_id_raw = getattr(message, "chat_id", None)
+        if chat_id_raw is None:
+            log.debug("Игнорирую MAX-редактирование без chat_id")
+            return
+        chat_id = str(chat_id_raw)
+        if await db_module.BlockedChat.is_blocked(self.mxid, chat_id):
+            log.debug(
+                "Редактирование в заблокированном MAX-чате проигнорировано: mxid=%s chat=%s",
+                self.mxid,
+                chat_id,
+            )
+            return
+
+        chat_info = None
+        try:
+            chat_info = await self.max_client.get_chat_info(int(chat_id))
+        except Exception:
+            log.warning(
+                "Не удалось получить тип MAX-чата %s для редактирования; "
+                "ищу существующий portal",
+                chat_id,
+                exc_info=True,
+            )
+        if chat_info is not None:
+            is_direct = self._chat_is_direct(chat_info)
+            if not is_direct and not self._chat_is_active_member(chat_info):
+                log.info(
+                    "Редактирование из неактивного MAX-чата пропущено: "
+                    "mxid=%s chat=%s status=%s",
+                    self.mxid,
+                    chat_id,
+                    self._chat_membership_status(chat_info) or "UNKNOWN",
+                )
+                return
+            portal = await Portal.get_by_chat_id(
+                chat_id=chat_id,
+                receiver=self.mxid,
+                create=False,
+                is_direct=is_direct,
+            )
+        else:
+            # Without an authoritative chat type check both existing portal
+            # forms. Never create or invite anyone from an edit event.
+            portal = await Portal.get_by_chat_id(
+                chat_id=chat_id,
+                receiver=self.mxid,
+                create=False,
+                is_direct=True,
+            )
+            if portal is None:
+                portal = await Portal.get_by_chat_id(
+                    chat_id=chat_id,
+                    receiver=None,
+                    create=False,
+                    is_direct=False,
+                )
+        if portal is None or portal.mxid is None:
+            log.debug(
+                "MAX-редактирование пропущено: нет существующего Matrix portal; "
+                "mxid=%s chat=%s",
+                self.mxid,
+                chat_id,
+            )
+            return
+        await portal.handle_max_message_edit(self, message, chat_info=chat_info)

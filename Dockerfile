@@ -35,6 +35,7 @@ COPY tools/check_group_avatars.py ./tools/check_group_avatars.py
 COPY tools/check_voice.py ./tools/check_voice.py
 COPY tools/check_dm_admins.py ./tools/check_dm_admins.py
 COPY tools/check_mentions.py ./tools/check_mentions.py
+COPY tools/check_edits.py ./tools/check_edits.py
 COPY tools/voice_fixtures ./tools/voice_fixtures
 COPY tools/check_media_tls.py ./tools/check_media_tls.py
 COPY tools/check_media_tls_live.py ./tools/check_media_tls_live.py
@@ -51,6 +52,7 @@ RUN python tools/check_pymax250.py \
     && python tools/check_voice.py \
     && python tools/check_dm_admins.py \
     && python tools/check_mentions.py \
+    && python tools/check_edits.py \
     && python tools/check_media_tls.py \
     && python -c "from mautrix_max import commands, matrix, portal, puppet, user"
 

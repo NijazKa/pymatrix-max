@@ -161,3 +161,38 @@ async def upgrade_v11(conn: Connection) -> None:
 async def upgrade_v12(conn: Connection) -> None:
     await conn.execute("ALTER TABLE portal ADD COLUMN avatar_url TEXT")
     await conn.execute("ALTER TABLE portal ADD COLUMN avatar_source TEXT")
+
+
+@upgrade_table.register(description="Track message origin, Matrix edits and MAX edit revisions")
+async def upgrade_v13(conn: Connection) -> None:
+    await conn.execute("ALTER TABLE message_map ADD COLUMN origin TEXT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN sender_mxid TEXT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN mx_msgtype TEXT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN edit_fingerprint TEXT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN edit_max_timestamp BIGINT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN matrix_mentions TEXT")
+    # Before v13 incoming MAX messages always stored sender_name, while
+    # outgoing Matrix mappings did not. Use that to classify existing rows so
+    # edits of messages sent before the upgrade work as well.
+    await conn.execute(
+        "UPDATE message_map SET origin = CASE "
+        "WHEN sender_name IS NOT NULL AND sender_name <> '' THEN 'max' "
+        "ELSE 'matrix' END WHERE origin IS NULL"
+    )
+    await conn.execute(
+        '''CREATE TABLE message_edit (
+            mx_event        TEXT PRIMARY KEY,
+            mx_room         TEXT NOT NULL,
+            target_mx_event TEXT NOT NULL,
+            chat_id         TEXT NOT NULL,
+            receiver        TEXT NOT NULL DEFAULT '',
+            max_message_id  TEXT NOT NULL,
+            sender_mxid     TEXT NOT NULL,
+            origin          TEXT NOT NULL,
+            created_at      BIGINT NOT NULL
+        )'''
+    )
+    await conn.execute(
+        "CREATE INDEX message_edit_target_idx "
+        "ON message_edit (mx_room, target_mx_event)"
+    )

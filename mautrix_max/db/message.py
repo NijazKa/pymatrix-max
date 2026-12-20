@@ -28,6 +28,14 @@ class Message:
     sender_name: str | None = None
     max_timestamp: int | None = None
     bridge_order: int = 0
+    # ``max`` for messages received from MAX, ``matrix`` for messages sent
+    # from Matrix. NULL only exists on rows created before schema v13.
+    origin: str | None = None
+    sender_mxid: str | None = None
+    mx_msgtype: str | None = None
+    edit_fingerprint: str | None = None
+    edit_max_timestamp: int | None = None
+    matrix_mentions: str | None = None
 
     @staticmethod
     def _receiver_key(receiver: UserID | None) -> str:
@@ -48,6 +56,12 @@ class Message:
             sender_name=row["sender_name"] or None,
             max_timestamp=row["max_timestamp"],
             bridge_order=row["bridge_order"],
+            origin=row["origin"],
+            sender_mxid=row["sender_mxid"],
+            mx_msgtype=row["mx_msgtype"],
+            edit_fingerprint=row["edit_fingerprint"],
+            edit_max_timestamp=row["edit_max_timestamp"],
+            matrix_mentions=row["matrix_mentions"],
         )
 
     @classmethod
@@ -58,7 +72,9 @@ class Message:
     ) -> "Message | None":
         row = await cls.db.fetchrow(
             "SELECT chat_id, receiver, max_message_id, mx_room, mx_event, is_primary, "
-            "sender_max_id, sender_name, max_timestamp, bridge_order "
+            "sender_max_id, sender_name, max_timestamp, bridge_order, origin, "
+            "sender_mxid, mx_msgtype, edit_fingerprint, edit_max_timestamp, "
+            "matrix_mentions "
             "FROM message_map WHERE mx_room=$1 AND mx_event=$2",
             mx_room,
             mx_event,
@@ -74,7 +90,9 @@ class Message:
     ) -> "Message | None":
         row = await cls.db.fetchrow(
             "SELECT chat_id, receiver, max_message_id, mx_room, mx_event, is_primary, "
-            "sender_max_id, sender_name, max_timestamp, bridge_order "
+            "sender_max_id, sender_name, max_timestamp, bridge_order, origin, "
+            "sender_mxid, mx_msgtype, edit_fingerprint, edit_max_timestamp, "
+            "matrix_mentions "
             "FROM message_map "
             "WHERE chat_id=$1 AND receiver=$2 AND max_message_id=$3 "
             "ORDER BY is_primary DESC LIMIT 1",
@@ -128,14 +146,23 @@ class Message:
         await self.db.execute(
             "INSERT INTO message_map "
             "(chat_id, receiver, max_message_id, mx_room, mx_event, is_primary, "
-            "sender_max_id, sender_name, max_timestamp, bridge_order) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) "
+            "sender_max_id, sender_name, max_timestamp, bridge_order, origin, "
+            "sender_mxid, mx_msgtype, edit_fingerprint, edit_max_timestamp, "
+            "matrix_mentions) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, "
+            "$14, $15, $16) "
             "ON CONFLICT (mx_event) DO UPDATE SET "
             "chat_id=excluded.chat_id, receiver=excluded.receiver, "
             "max_message_id=excluded.max_message_id, mx_room=excluded.mx_room, "
             "is_primary=excluded.is_primary, "
             "sender_max_id=excluded.sender_max_id, sender_name=excluded.sender_name, "
-            "max_timestamp=COALESCE(excluded.max_timestamp, message_map.max_timestamp)",
+            "max_timestamp=COALESCE(excluded.max_timestamp, message_map.max_timestamp), "
+            "origin=COALESCE(excluded.origin, message_map.origin), "
+            "sender_mxid=COALESCE(excluded.sender_mxid, message_map.sender_mxid), "
+            "mx_msgtype=COALESCE(excluded.mx_msgtype, message_map.mx_msgtype), "
+            "edit_fingerprint=COALESCE(excluded.edit_fingerprint, message_map.edit_fingerprint), "
+            "edit_max_timestamp=COALESCE(excluded.edit_max_timestamp, message_map.edit_max_timestamp), "
+            "matrix_mentions=COALESCE(excluded.matrix_mentions, message_map.matrix_mentions)",
             self.chat_id,
             receiver_key,
             self.max_message_id,
@@ -146,6 +173,25 @@ class Message:
             self.sender_name,
             self.max_timestamp,
             self.bridge_order,
+            self.origin,
+            self.sender_mxid,
+            self.mx_msgtype,
+            self.edit_fingerprint,
+            self.edit_max_timestamp,
+            self.matrix_mentions,
+        )
+
+    async def save_edit_state(self) -> None:
+        """Persist the last content bridged for this Matrix/MAX mapping."""
+        await self.db.execute(
+            "UPDATE message_map SET edit_fingerprint=$3, edit_max_timestamp=$4, "
+            "matrix_mentions=COALESCE($5, matrix_mentions) "
+            "WHERE mx_event=$1 AND chat_id=$2",
+            self.mx_event,
+            self.chat_id,
+            self.edit_fingerprint,
+            self.edit_max_timestamp,
+            self.matrix_mentions,
         )
 
     @classmethod

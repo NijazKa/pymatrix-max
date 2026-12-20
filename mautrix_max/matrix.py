@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from collections import defaultdict
+
 from mautrix.bridge import BaseMatrixHandler
-from mautrix.types import ReactionEvent, RedactionEvent, RelationType
+from mautrix.types import EventType, ReactionEvent, RedactionEvent, RelationType
 from pymax.exceptions import ApiError
 
 from . import db as db_module
@@ -34,6 +37,52 @@ class MatrixHandler(BaseMatrixHandler):
 
     async def get_user(self, user_id, create: bool = True):
         return await User.get_by_mxid(user_id, create=create)
+
+    async def handle_message(self, evt, was_encrypted: bool = False) -> None:
+        locks = getattr(self, "_mx_message_locks", None)
+        if locks is None:
+            locks = defaultdict(asyncio.Lock)
+            self._mx_message_locks = locks
+        # Appservice dispatches each event in its own task. Preserve Matrix
+        # delivery order per room so an edit always sees the original message's
+        # mapping and two quick edits reach MAX in order.
+        async with locks[evt.room_id]:
+            await self._handle_message_ordered(evt, was_encrypted=was_encrypted)
+
+    async def _handle_message_ordered(self, evt, was_encrypted: bool = False) -> None:
+        content = evt.content
+        get_edit = getattr(content, "get_edit", None)
+        edit_target = get_edit() if callable(get_edit) else None
+        if evt.type != EventType.ROOM_MESSAGE or not edit_target:
+            await super().handle_message(evt, was_encrypted=was_encrypted)
+            return
+        if not was_encrypted and self.require_e2ee:
+            await super().handle_message(evt, was_encrypted=was_encrypted)
+            return
+
+        sender = await self.bridge.get_user(evt.sender)
+        if not sender or not await self.allow_message(sender):
+            self.log.debug(
+                "Ignoring Matrix edit %s from %s: user is not whitelisted.",
+                evt.event_id,
+                evt.sender,
+            )
+            return
+        portal = await self.get_portal(evt.room_id)
+        if portal is None or not await self.allow_bridging_message(sender, portal):
+            self.log.debug(
+                "Ignoring Matrix edit %s from %s in %s: not allowed to bridge to portal.",
+                evt.event_id,
+                evt.sender,
+                evt.room_id,
+            )
+            return
+        await portal.handle_matrix_edit(
+            sender=sender,
+            content=content,
+            event_id=evt.event_id,
+            target_event_id=edit_target,
+        )
 
     @staticmethod
     async def allow_bridging_message(user: "User", portal: "Portal") -> bool:
