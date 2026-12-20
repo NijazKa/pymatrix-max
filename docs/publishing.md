@@ -19,19 +19,19 @@ git status --short
 После успешного CI создайте тег на коммите релиза и отправьте его:
 
 ```bash
-git tag -a v0.13.2 -m "pymatrix-max v0.13.2"
+git tag -a v0.14.0 -m "pymatrix-max v0.14.0"
 git push origin main
-git push origin v0.13.2
+git push origin v0.14.0
 ```
 
 Тег запускает сборку Docker-образа в GHCR по workflow
 `.github/workflows/docker-publish.yml`. Создайте GitHub Release из тега
-`v0.13.2`, вставив текст `docs/releases/v0.13.2.md`, или используйте GitHub CLI:
+`v0.14.0`, вставив текст `docs/releases/v0.14.0.md`, или используйте GitHub CLI:
 
 ```bash
-gh release create v0.13.2 \
-  --title "pymatrix-max v0.13.2" \
-  --notes-file docs/releases/v0.13.2.md
+gh release create v0.14.0 \
+  --title "pymatrix-max v0.14.0" \
+  --notes-file docs/releases/v0.14.0.md
 ```
 
 Исходный архив GitHub создаёт из тега автоматически. Каталог `data/`, токены,

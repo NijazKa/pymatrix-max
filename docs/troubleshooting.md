@@ -110,7 +110,7 @@ docker exec mautrix-max python tools/check_media_tls_live.py
 
 ## Голосовое из Matrix приходит в MAX файлом `Voice message.ogg`
 
-Убедитесь, что установлена сборка с `0.13.2+voice.1` или новее:
+Убедитесь, что установлена версия `0.14.0` или новее:
 
 ```bash
 docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"
@@ -130,7 +130,7 @@ docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__versi
 
 ## Не обновляется картинка группы или канала
 
-Убедитесь, что установлена сборка с `0.13.2+groupavatars.1` или новее:
+Убедитесь, что установлена версия `0.14.0` или новее:
 
 ```bash
 docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"
@@ -151,7 +151,7 @@ docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__versi
 docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"
 ```
 
-В сборке `0.13.2+dmadmins.1` права новым комнатам выдаются при создании, а
+В версии `0.14.0` права новым комнатам выдаются при создании, а
 старым — при запуске моста или следующем сообщении. В логе ищите
 `Владелец личной Matrix-комнаты получил права администратора`. Если есть
 предупреждение `Не удалось выдать права администратора`, проверьте, что ghost
@@ -160,7 +160,7 @@ docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__versi
 
 ## Упоминание в MAX не вызывает уведомление в Matrix
 
-Убедитесь, что установлена сборка с `0.13.2+mentions.1` или новее, а сообщение
+Убедитесь, что установлена версия `0.14.0` или новее, а сообщение
 отправлено после обновления заново. В Matrix у комнаты должен быть режим
 **«Упоминания и ключевые слова» / Mentions only**, а не полный **Mute**
 (полное отключение звука подавляет и упоминания). На Synapse должен быть

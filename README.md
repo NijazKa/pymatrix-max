@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml/badge.svg)](https://github.com/NijazKa/pymatrix-max/actions/workflows/ci.yml)
 [![Лицензия MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Версия](https://img.shields.io/badge/version-0.13.2-orange.svg)](CHANGELOG.md)
+[![Версия](https://img.shields.io/badge/version-0.14.0-orange.svg)](CHANGELOG.md)
 
 Неофициальный многопользовательский мост **Matrix ↔ MAX** на Python. Мост построен на
 [`mautrix-python`](https://github.com/mautrix/python) и использует vendored-версию
@@ -28,6 +28,7 @@
 | Группы и каналы | ✅ | ✅, от отдельных ghost-пользователей |
 | Аватар групп и каналов | — | ✅, синхронизируется из MAX |
 | Упоминания MAX → Matrix | — | ✅, уведомления через `m.mentions` |
+| Отметки прочтения | ✅, в DM и доступных группах | ✅, в DM и группах с отдельными ghost |
 | Вступление по ссылке | ✅ | — |
 | Выход и локальная блокировка чата | ✅ | — |
 | Телефон контакта в теме DM | — | ✅, если MAX его предоставляет |
@@ -127,6 +128,7 @@ docker compose logs -f mautrix-max
 - нативная передача голосовых требует Ogg/Opus; неподдерживаемый голосовой файл из Matrix отправляется в MAX как обычный файл;
 - свои сообщения из официального MAX отображаются от отдельного ghost с вашим MAX-профилем;
 - в группах с relay через бота индивидуальные отметки прочтения MAX → Matrix не отображаются;
+- упоминания передаются только MAX → Matrix; в обратном направлении это пока обычный текст;
 - публикация в канал из Matrix зависит от прав MAX-аккаунта.
 
 См. [ROADMAP.md](ROADMAP.md) и [docs/troubleshooting.md](docs/troubleshooting.md).
