@@ -239,18 +239,21 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
     def _group_messages_via_bot(self) -> bool:
         """Return whether shared chats should use the bridge bot as sender.
 
-        Sending group messages from individual ghost users requires registering
-        every remote participant on Synapse. The production default is relay
-        mode: one bridge bot sends the event and prefixes the original MAX
-        sender name in the body. Direct chats always keep their dedicated ghost.
+        Individual ghosts are the default: each author's MAX ghost sends the
+        event with the author's display name and avatar. Relay mode remains an
+        explicit opt-in for deployments that do not want to register ghosts
+        for group participants; it prefixes the author's name to the body.
+        Direct chats always use their dedicated contact ghost.
         """
         try:
             value = self.bridge.config["bridge.group_messages_via_bot"]
         except Exception:
-            return True
+            return False
+        if isinstance(value, bool):
+            return value
         if isinstance(value, str):
-            return value.strip().lower() not in {"0", "false", "no", "off"}
-        return value is not False
+            return value.strip().lower() in {"1", "true", "yes", "on"}
+        return False
 
     @staticmethod
     def _display_name_from_info(info) -> str | None:
@@ -1160,9 +1163,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         else:
             self.name = getattr(chat_info, "title", None) or self.name or f"MAX {self.chat_id}"
             if group_relay:
-                # Critical production behaviour: do not instantiate Puppet here.
-                # Puppet.get_by_max_id() registers a Synapse user; group relay
-                # deliberately keeps all remote participants out of Synapse.
+                # Relay explicitly opts out of per-author ghosts. Do not
+                # instantiate Puppet here: get_by_max_id() registers a Synapse
+                # user even when the message will be sent by the bridge bot.
                 sender_name = await self._resolve_group_sender_name(
                     source, sender_max_id, chat_info
                 )
@@ -1206,8 +1209,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 chat_info,
             )
 
-        # The bot creates relay group rooms and is already joined. Ghost mode
-        # still needs to join the remote sender before sending the event.
+        # The bot creates shared rooms and is already joined. In the default
+        # ghost mode the author's puppet must join before sending the event,
+        # including when an existing room was originally created in relay mode.
         if not self.is_direct and not group_relay:
             await send_intent.ensure_joined(self.mxid)
         elif self.is_direct:

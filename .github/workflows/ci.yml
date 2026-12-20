@@ -59,6 +59,7 @@ jobs:
           python tools/check_heic.py
           python tools/check_reactions.py
           python tools/check_receipts.py
+          python tools/check_group_ghosts.py
           python tools/check_media_tls.py
 
       - name: Public release audit

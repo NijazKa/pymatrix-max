@@ -49,9 +49,10 @@ bridge:
   displayname_template: "{displayname} (MAX)"
   command_prefix: "!max"
 
-  # В группах и каналах сообщения отправляет bridge bot с префиксом имени.
-  # Это не создаёт отдельного Matrix ghost для каждого участника группы.
-  group_messages_via_bot: true
+  # В группах и каналах сообщения отправляются от ghost их авторов с именем и
+  # аватаром из MAX. true включает relay через bridge bot с префиксом имени:
+  # это не создаёт ghost-пользователей, но все сообщения приходят от бота.
+  group_messages_via_bot: false
 
   media:
     # Максимальный размер одного медиафайла в байтах (100 МиБ).
