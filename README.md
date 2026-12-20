@@ -26,6 +26,7 @@
 | Реакции | ✅ | ✅, в группах со счётчиками |
 | Личные чаты по номеру | ✅ | — |
 | Группы и каналы | ✅ | ✅, от отдельных ghost-пользователей |
+| Аватар групп и каналов | — | ✅, синхронизируется из MAX |
 | Вступление по ссылке | ✅ | — |
 | Выход и локальная блокировка чата | ✅ | — |
 | Телефон контакта в теме DM | — | ✅, если MAX его предоставляет |
@@ -126,6 +127,7 @@ docker compose logs -f mautrix-max
 См. [ROADMAP.md](ROADMAP.md) и [docs/troubleshooting.md](docs/troubleshooting.md).
 
 Настройка авторов групповых сообщений: [docs/group-senders.md](docs/group-senders.md).
+Аватары групп и каналов: [docs/group-avatars.md](docs/group-avatars.md).
 Голосовые сообщения и диагностика: [docs/voice-messages.md](docs/voice-messages.md).
 Настройка отметок прочтения и диагностика: [docs/read-receipts.md](docs/read-receipts.md).
 

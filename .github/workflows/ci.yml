@@ -60,6 +60,7 @@ jobs:
           python tools/check_reactions.py
           python tools/check_receipts.py
           python tools/check_group_ghosts.py
+          python tools/check_group_avatars.py
           python tools/check_voice.py
           python tools/check_media_tls.py
 

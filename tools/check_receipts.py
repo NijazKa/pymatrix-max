@@ -303,7 +303,7 @@ class MigrationChecks(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(target.max_message_id, "101")
             self.assertIsNone(target.max_timestamp)
             self.assertEqual(target.bridge_order, 0)
-            self.assertEqual((await database.fetchrow("SELECT version FROM version"))["version"], 11)
+            self.assertEqual((await database.fetchrow("SELECT version FROM version"))["version"], 12)
         finally:
             await database.stop()
 

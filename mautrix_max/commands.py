@@ -281,6 +281,11 @@ async def add(evt: CommandEvent) -> None:
 
         if portal.mxid is None:
             raise RuntimeError("Matrix-комната не была создана")
+        await portal.sync_group_avatar(
+            evt.sender,
+            chat,
+            clear_if_missing=portal.chat_icon_fields_present(chat),
+        )
     except Exception:
         log.exception(
             "Не удалось открыть MAX DM: mxid=%s user=%s chat=%s",

@@ -155,3 +155,9 @@ async def upgrade_v11(conn: Connection) -> None:
         mx_event TEXT,
         PRIMARY KEY (chat_id, receiver, reader, direction)
     )''')
+
+
+@upgrade_table.register(description="Store group room avatar state on portals")
+async def upgrade_v12(conn: Connection) -> None:
+    await conn.execute("ALTER TABLE portal ADD COLUMN avatar_url TEXT")
+    await conn.execute("ALTER TABLE portal ADD COLUMN avatar_source TEXT")

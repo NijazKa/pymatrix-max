@@ -223,6 +223,11 @@ class User(BaseUser):
                 self.mxid,
                 reason="Точная синхронизация участия в MAX-группе или канале",
             )
+        await portal.sync_group_avatar(
+            self,
+            chat,
+            clear_if_missing=portal.chat_icon_fields_present(chat),
+        )
 
         log.info(
             "Точная синхронизация общего MAX portal: mxid=%s phone=%s "
@@ -315,6 +320,11 @@ class User(BaseUser):
             await portal.ensure_matrix_user(
                 self.mxid,
                 reason="Синхронизация участия в MAX-группе или канале",
+            )
+            await portal.sync_group_avatar(
+                self,
+                chat,
+                clear_if_missing=portal.chat_icon_fields_present(chat),
             )
             stats["associated"] += 1
 
@@ -821,6 +831,23 @@ class User(BaseUser):
         )
         if portal is None:
             return
+        if not portal.chat_icon_fields_present(chat):
+            # Some MAX chat updates contain only changed fields. Refresh the
+            # full chat snapshot when the icon was not included so an icon
+            # change can still be recognized without waiting for a restart.
+            try:
+                fresh_chat = await self.max_client.get_chat_info(int(chat_id))
+            except Exception:
+                log.debug(
+                    "Не удалось получить полный профиль MAX-чата после chat_update: "
+                    "mxid=%s chat=%s",
+                    self.mxid,
+                    chat_id,
+                    exc_info=True,
+                )
+            else:
+                if fresh_chat is not None and not self._chat_is_direct(fresh_chat):
+                    chat = fresh_chat
         title = getattr(chat, "title", None)
         if title and portal.name != title:
             portal.name = title
@@ -828,6 +855,11 @@ class User(BaseUser):
         await portal.ensure_matrix_user(
             self.mxid,
             reason="Обновление участия в MAX-группе или канале",
+        )
+        await portal.sync_group_avatar(
+            self,
+            chat,
+            clear_if_missing=portal.chat_icon_fields_present(chat),
         )
 
     async def handle_max_read(self, event) -> None:

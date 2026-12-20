@@ -127,3 +127,17 @@ docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__versi
 голосовое из MAX заново. В группах с явным relay через bridge bot голосовые
 намеренно остаются обычным аудио, чтобы не потерять имя автора в префиксе.
 Подробности: [voice-messages.md](voice-messages.md).
+
+## Не обновляется картинка группы или канала
+
+Убедитесь, что установлена сборка с `0.13.2+groupavatars.1` или новее:
+
+```bash
+docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"
+```
+
+Новый аватар устанавливается при `chat_update`, входе в MAX и первом сообщении
+старой комнаты. Для ручной сверки выполните `!max syncgroups` или
+`!max syncgroups <chat_id>`. Если MAX не отдал иконку, в логе будет
+`Не удалось синхронизировать аватар MAX-группы`; при следующем событии мост
+повторит попытку. Подробнее: [group-avatars.md](group-avatars.md).

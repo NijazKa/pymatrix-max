@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import mimetypes
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 from weakref import WeakValueDictionary
 
 from mautrix.appservice import IntentAPI
@@ -46,6 +48,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
     by_mxid: dict[RoomID, "Portal"] = {}
     _reaction_locks: WeakValueDictionary = WeakValueDictionary()
     _receipt_locks: WeakValueDictionary = WeakValueDictionary()
+    _avatar_locks: WeakValueDictionary = WeakValueDictionary()
 
     chat_id: str
     receiver: UserID | None
@@ -53,6 +56,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
     name: str | None
     is_direct: bool
     remote_user_id: str | None
+    avatar_url: str | None
+    avatar_source: str | None
     _db_row: db_module.Portal
 
     def __init__(self, db_row: db_module.Portal) -> None:
@@ -64,6 +69,9 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         self._receipt_lock = self._receipt_locks.setdefault(
             (db_row.chat_id, db_row.receiver), asyncio.Lock(),
         )
+        self._avatar_lock = self._avatar_locks.setdefault(
+            (db_row.chat_id, db_row.receiver), asyncio.Lock(),
+        )
         self._db_row = db_row
         self.chat_id = db_row.chat_id
         self.receiver = db_row.receiver
@@ -71,6 +79,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         self.name = db_row.name
         self.is_direct = db_row.is_direct
         self.remote_user_id = db_row.remote_user_id
+        self.avatar_url = db_row.avatar_url
+        self.avatar_source = db_row.avatar_source
         self.encrypted = False
         self.relay_user_id = None
         self._relay_user = None
@@ -98,7 +108,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             "channel": {
                 "id": self.chat_id,
                 "displayname": self.name or self.chat_id,
-                "avatar_url": None,
+                "avatar_url": self.avatar_url,
             },
         }
 
@@ -107,6 +117,8 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         self._db_row.name = self.name
         self._db_row.is_direct = self.is_direct
         self._db_row.remote_user_id = self.remote_user_id
+        self._db_row.avatar_url = self.avatar_url
+        self._db_row.avatar_source = self.avatar_source
         await self._db_row.save()
 
     async def delete(self) -> None:
@@ -507,6 +519,178 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 desired_avatar,
             )
         return changed
+
+    _GROUP_ICON_FIELD_NAMES = {
+        "base_raw_icon_url",
+        "base_icon_url",
+        "icon_url",
+        "icon",
+    }
+    _GROUP_ICON_JSON_KEYS = {
+        "baseRawIconUrl",
+        "base_raw_icon_url",
+        "baseIconUrl",
+        "base_icon_url",
+        "iconUrl",
+        "icon_url",
+        "icon",
+    }
+
+    @classmethod
+    def chat_icon_fields_present(cls, chat_info) -> bool:
+        """Whether this chat payload explicitly carries group icon fields.
+
+        Partial chat updates must not erase an existing room avatar just
+        because the icon was not included. Real PyMax ``Chat`` objects expose
+        the set of fields received from MAX.
+        """
+        if chat_info is None:
+            return False
+        if isinstance(chat_info, dict):
+            return any(key in chat_info for key in cls._GROUP_ICON_JSON_KEYS)
+        fields = getattr(chat_info, "model_fields_set", None)
+        if isinstance(fields, (set, frozenset)):
+            return bool(fields & cls._GROUP_ICON_FIELD_NAMES)
+        # Test doubles and older simple objects are treated as full snapshots.
+        return True
+
+    @staticmethod
+    def _group_icon_remote_candidates(chat_info) -> list[tuple[str, str]]:
+        raw_values: list[str] = []
+        for key in (
+            "base_raw_icon_url",
+            "baseRawIconUrl",
+            "base_icon_url",
+            "baseIconUrl",
+            "icon_url",
+            "iconUrl",
+        ):
+            value = Portal._info_value(chat_info, key, None)
+            if isinstance(value, str) and value.strip():
+                raw_values.append(value.strip())
+
+        icon = Portal._info_value(chat_info, "icon", None)
+        icon_url = (
+            icon.get("url") if isinstance(icon, dict)
+            else getattr(icon, "url", None)
+        )
+        if isinstance(icon, str):
+            icon_url = icon
+        if isinstance(icon_url, str) and icon_url.strip():
+            raw_values.append(icon_url.strip())
+
+        candidates: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for raw_url in raw_values:
+            url = "https:" + raw_url if raw_url.startswith("//") else raw_url
+            parsed = urlsplit(url)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+                continue
+            normalized = urlunsplit((
+                parsed.scheme.lower(),
+                parsed.netloc.lower(),
+                parsed.path,
+                parsed.query,
+                "",
+            ))
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+            digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:32]
+            candidates.append((normalized, f"url:{digest}"))
+        return candidates
+
+    async def sync_group_avatar(
+        self,
+        source: "User",
+        chat_info,
+        *,
+        clear_if_missing: bool = False,
+    ) -> bool:
+        """Download the MAX group/channel icon and set Matrix ``m.room.avatar``.
+
+        The stored URL fingerprint makes the operation idempotent across bridge
+        restarts and across different Matrix accounts sharing one group portal.
+        """
+        if self.is_direct or self.mxid is None:
+            return False
+        async with self._avatar_lock:
+            candidates = self._group_icon_remote_candidates(chat_info)
+            if not candidates:
+                if not clear_if_missing or not (self.avatar_url or self.avatar_source):
+                    return False
+                try:
+                    await self.main_intent.set_room_avatar(self.mxid, None)
+                    self.avatar_url = None
+                    self.avatar_source = None
+                    await self.save()
+                except Exception as exc:
+                    log.warning(
+                        "Не удалось очистить аватар MAX-группы: room=%s chat=%s error=%s",
+                        self.mxid,
+                        self.chat_id,
+                        type(exc).__name__,
+                    )
+                    log.debug("Подробности очистки аватара группы", exc_info=True)
+                    return False
+                log.info(
+                    "Аватар MAX-группы очищен: room=%s chat=%s",
+                    self.mxid,
+                    self.chat_id,
+                )
+                return True
+
+            if self.avatar_url and any(
+                self.avatar_source == fingerprint
+                for _, fingerprint in candidates
+            ):
+                return False
+
+            for remote_url, fingerprint in candidates:
+                try:
+                    media = await source.max_client.download_avatar(remote_url)
+                    if media is None:
+                        raise ValueError("MAX group icon download returned no data")
+                    mime_type = str(getattr(media, "mime_type", "") or "").lower()
+                    if not mime_type.startswith("image/"):
+                        raise ValueError(
+                            f"MAX group icon has unsupported MIME type {mime_type!r}"
+                        )
+                    data = getattr(media, "data", None)
+                    if not isinstance(data, bytes) or not data:
+                        raise ValueError("MAX group icon download returned empty data")
+                    filename = str(
+                        getattr(media, "filename", None)
+                        or f"max_group_avatar_{self.chat_id}"
+                    )
+                    mxc = await self.main_intent.upload_media(
+                        data,
+                        mime_type=mime_type,
+                        filename=filename,
+                        size=len(data),
+                    )
+                    await self.main_intent.set_room_avatar(self.mxid, mxc)
+                    self.avatar_url = str(mxc)
+                    self.avatar_source = fingerprint
+                    await self.save()
+                except Exception as exc:
+                    log.warning(
+                        "Не удалось синхронизировать аватар MAX-группы: "
+                        "room=%s chat=%s error=%s",
+                        self.mxid,
+                        self.chat_id,
+                        type(exc).__name__,
+                    )
+                    log.debug("Подробности загрузки аватара группы", exc_info=True)
+                    continue
+                log.info(
+                    "Аватар MAX-группы синхронизирован: room=%s chat=%s avatar=%s",
+                    self.mxid,
+                    self.chat_id,
+                    mxc,
+                )
+                return True
+            return False
 
     async def _resolve_direct_puppet(
         self,
@@ -1207,12 +1391,18 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                 return
             send_intent = puppet.intent
 
-        if not self.mxid:
+        room_created = not self.mxid
+        if room_created:
             await self.create_matrix_room(
                 source,
                 dm_puppet if self.is_direct else (puppet if not group_relay else None),
                 chat_info,
             )
+        elif not self.is_direct and not self.avatar_url:
+            # Backfill existing relay/ghost rooms after this update. Further
+            # changes arrive through MAX chat_update and periodic syncgroups,
+            # so normal messages do not re-download signed icon URLs.
+            await self.sync_group_avatar(source, chat_info, clear_if_missing=False)
 
         # The bot creates shared rooms and is already joined. In the default
         # ghost mode the author's puppet must join before sending the event,
@@ -1501,6 +1691,12 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             await self.sync_dm_contact_avatar(dm_puppet)
         await self.save()
         Portal.by_mxid[room_id] = self
+        if not self.is_direct:
+            await self.sync_group_avatar(
+                source,
+                chat_info,
+                clear_if_missing=self.chat_icon_fields_present(chat_info),
+            )
         return room_id
 
     @staticmethod
