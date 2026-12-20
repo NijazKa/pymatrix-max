@@ -137,3 +137,21 @@ async def upgrade_v9(conn: Connection) -> None:
 @upgrade_table.register(description="Store MAX avatar source fingerprint on puppet profiles")
 async def upgrade_v10(conn: Connection) -> None:
     await conn.execute("ALTER TABLE puppet ADD COLUMN avatar_source TEXT")
+
+
+@upgrade_table.register(description="Track message times and read receipt watermarks")
+async def upgrade_v11(conn: Connection) -> None:
+    await conn.execute("ALTER TABLE message_map ADD COLUMN max_timestamp BIGINT")
+    await conn.execute("ALTER TABLE message_map ADD COLUMN bridge_order BIGINT NOT NULL DEFAULT 0")
+    await conn.execute(
+        "CREATE INDEX message_map_time_idx ON message_map (chat_id, receiver, max_timestamp)"
+    )
+    await conn.execute('''CREATE TABLE read_receipt (
+        chat_id TEXT NOT NULL,
+        receiver TEXT NOT NULL DEFAULT '',
+        reader TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        mark BIGINT NOT NULL,
+        mx_event TEXT,
+        PRIMARY KEY (chat_id, receiver, reader, direction)
+    )''')

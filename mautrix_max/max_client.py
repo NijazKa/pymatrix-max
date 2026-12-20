@@ -25,6 +25,7 @@ from pymax import (
     ExtraConfig,
     File,
     Message,
+    MessageReadEvent,
     Photo,
     ReactionUpdateEvent,
     Video,
@@ -46,6 +47,7 @@ ReadyHandler = Callable[[], Awaitable[None]]
 ErrorHandler = Callable[[Exception], Awaitable[None]]
 ReactionHandler = Callable[[ReactionUpdateEvent], Awaitable[None]]
 ChatUpdateHandler = Callable[[Chat], Awaitable[None]]
+ReadHandler = Callable[[MessageReadEvent], Awaitable[None]]
 
 _DEVICE_PROFILE_FILENAME = "device-profile.json"
 _DEVICE_PROFILE_VERSION = 1
@@ -312,6 +314,7 @@ class MaxClientWrapper:
         app_version: str = "25.12.13",
         sms_code_provider=None,
         password_provider=None,
+        on_message_read: ReadHandler | None = None,
     ) -> None:
         self.phone = phone
         self.work_dir = work_dir
@@ -368,6 +371,7 @@ class MaxClientWrapper:
         self._on_error_cb = on_error
         self._on_reaction_update_cb = on_reaction_update
         self._on_chat_update_cb = on_chat_update
+        self._on_message_read_cb = on_message_read
         self._task: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
         self._last_error: Exception | None = None
@@ -379,6 +383,7 @@ class MaxClientWrapper:
         self.client.on_message()(self._handle_message)
         self.client.on_reaction_update()(self._handle_reaction_update)
         self.client.on_chat_update()(self._handle_chat_update)
+        self.client.on_message_read()(self._handle_message_read)
         self.client.on_raw()(self._handle_raw_frame)
         self.client.on_disconnect()(self._handle_disconnect)
 
@@ -509,6 +514,21 @@ class MaxClientWrapper:
             await self._on_message_cb(message)
         except Exception:
             log.exception("Ошибка при обработке входящего сообщения из MAX")
+
+    async def _handle_message_read(self, event: MessageReadEvent, client: Client) -> None:
+        log.info(
+            "MAX read event: chat=%s reader=%s mark=%s unread=%s",
+            event.chat_id, event.user_id, event.mark, event.set_as_unread,
+        )
+        if self._on_message_read_cb is not None:
+            try:
+                await self._on_message_read_cb(event)
+            except Exception:
+                log.exception("Failed to bridge MAX read receipt")
+
+    async def read_message(self, chat_id: int, message_id: int):
+        self._ensure_ready()
+        return await self.client.read_message(message_id=message_id, chat_id=chat_id)
 
     async def _handle_reaction_update(
         self,

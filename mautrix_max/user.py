@@ -629,6 +629,7 @@ class User(BaseUser):
             on_error=self.handle_max_error,
             on_reaction_update=self.handle_max_reaction_update,
             on_chat_update=self.handle_max_chat_update,
+            on_message_read=self.handle_max_read,
             sms_code_provider=BridgeSmsCodeProvider(self),
             password_provider=BridgePasswordProvider(self),
         )
@@ -663,6 +664,7 @@ class User(BaseUser):
             on_error=self.handle_max_error,
             on_reaction_update=self.handle_max_reaction_update,
             on_chat_update=self.handle_max_chat_update,
+            on_message_read=self.handle_max_read,
             sms_code_provider=BridgeSmsCodeProvider(self),
             password_provider=BridgePasswordProvider(self),
         )
@@ -827,6 +829,21 @@ class User(BaseUser):
             self.mxid,
             reason="Обновление участия в MAX-группе или канале",
         )
+
+    async def handle_max_read(self, event) -> None:
+        from .portal import Portal
+
+        chat_id = str(event.chat_id)
+        if await db_module.BlockedChat.is_blocked(self.mxid, chat_id):
+            return
+        # A receipt never creates a room or adds an account to a shared portal.
+        portal = await Portal.get_by_chat_id(chat_id, self.mxid, create=False)
+        if portal is None:
+            if not await db_module.PortalUser.exists(chat_id, self.mxid):
+                return
+            portal = await Portal.get_by_chat_id(chat_id, None, create=False, is_direct=False)
+        if portal is not None and portal.mxid:
+            await portal.handle_max_read(self, event)
 
     async def handle_max_reaction_update(self, event) -> None:
         """Передать обновление реакций MAX в соответствующий portal."""

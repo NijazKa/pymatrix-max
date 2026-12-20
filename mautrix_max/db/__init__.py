@@ -5,13 +5,14 @@ from .message import Message
 from .portal import Portal
 from .portal_user import PortalUser
 from .reaction import Reaction
+from .read_receipt import ReadReceipt
 from .puppet import Puppet
 from .upgrade import upgrade_table
 from .user import User
 
 
 def init(db: Database) -> None:
-    for table in (Portal, Puppet, User, Message, Reaction, BlockedChat, PortalUser):
+    for table in (Portal, Puppet, User, Message, Reaction, ReadReceipt, BlockedChat, PortalUser):
         table.db = db
 
 
@@ -23,6 +24,7 @@ __all__ = [
     "User",
     "Message",
     "Reaction",
+    "ReadReceipt",
     "BlockedChat",
     "PortalUser",
 ]

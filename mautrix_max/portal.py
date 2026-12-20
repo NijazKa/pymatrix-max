@@ -31,14 +31,16 @@ from pymax import Message as MaxMessage
 from . import db as db_module
 from .puppet import Puppet
 from .reactions import ReactionBridge
+from .receipts import ReceiptBridge, message_timestamp
 
 log = logging.getLogger("mau.portal")
 
 
-class Portal(ReactionBridge, BasePortal):
+class Portal(ReceiptBridge, ReactionBridge, BasePortal):
     by_chat_id: dict[tuple[str, str | None], "Portal"] = {}
     by_mxid: dict[RoomID, "Portal"] = {}
     _reaction_locks: WeakValueDictionary = WeakValueDictionary()
+    _receipt_locks: WeakValueDictionary = WeakValueDictionary()
 
     chat_id: str
     receiver: UserID | None
@@ -52,6 +54,9 @@ class Portal(ReactionBridge, BasePortal):
         # Concurrent DB lookups can temporarily construct two instances before
         # either caller observes the portal cache. Serialize them by remote key.
         self._reaction_lock = self._reaction_locks.setdefault(
+            (db_row.chat_id, db_row.receiver), asyncio.Lock(),
+        )
+        self._receipt_lock = self._receipt_locks.setdefault(
             (db_row.chat_id, db_row.receiver), asyncio.Lock(),
         )
         self._db_row = db_row
@@ -107,6 +112,7 @@ class Portal(ReactionBridge, BasePortal):
             Portal.by_mxid.pop(self.mxid, None)
         await db_module.Message.delete_by_portal(self.chat_id, self.receiver)
         await db_module.Reaction.delete_by_portal(self.chat_id, self.receiver)
+        await db_module.ReadReceipt.delete_by_portal(self.chat_id, self.receiver)
         if not self.is_direct:
             await db_module.PortalUser.delete_by_chat(self.chat_id)
         await self._db_row.delete()
@@ -1023,6 +1029,7 @@ class Portal(ReactionBridge, BasePortal):
         primary: bool,
         sender_max_id: str | None = None,
         sender_name: str | None = None,
+        max_timestamp: int | None = None,
     ) -> None:
         if not self.mxid:
             raise RuntimeError("Нельзя сохранить mapping до создания Matrix-комнаты")
@@ -1036,7 +1043,9 @@ class Portal(ReactionBridge, BasePortal):
             is_primary=primary,
             sender_max_id=sender_max_id,
             sender_name=sender_name,
+            max_timestamp=max_timestamp,
         ).insert()
+        await self.flush_max_receipts()
 
     async def _send_max_content_to_matrix(
         self,
@@ -1048,6 +1057,7 @@ class Portal(ReactionBridge, BasePortal):
         primary: bool,
         sender_max_id: str | None = None,
         sender_name: str | None = None,
+        max_timestamp: int | None = None,
     ) -> EventID:
         if reply_to:
             content.set_reply(reply_to)
@@ -1058,6 +1068,7 @@ class Portal(ReactionBridge, BasePortal):
             primary=primary,
             sender_max_id=sender_max_id,
             sender_name=sender_name,
+            max_timestamp=max_timestamp,
         )
         return event_id
 
@@ -1100,6 +1111,7 @@ class Portal(ReactionBridge, BasePortal):
         sender_name: str | None = None
         puppet: Puppet | None = None
         profile_changes: set[str] = set()
+        dm_puppet: Puppet | None = None
         group_relay = not self.is_direct and self._group_messages_via_bot()
 
         if self.is_direct:
@@ -1115,11 +1127,17 @@ class Portal(ReactionBridge, BasePortal):
                     except Exception:
                         log.exception("Не удалось обновить профиль MAX user %s", sender_max_id)
 
-            puppet, resolved_changes = await self._resolve_direct_puppet(
+            sender_puppet = puppet
+            dm_puppet, resolved_changes = await self._resolve_direct_puppet(
                 source, puppet, chat_info
             )
+            # The room's contact and the event's author are separate identities.
+            # In particular, messages sent on another MAX device use our own
+            # ghost, while room name/avatar/topic still belong to the contact.
+            if sender_puppet is not dm_puppet:
+                profile_changes = set()
             profile_changes |= resolved_changes
-            if puppet is None:
+            if dm_puppet is None:
                 # Не используем bridge bot как отправителя в DM: иначе он станет
                 # третьим участником комнаты или не сможет в неё вступить.
                 log.warning(
@@ -1130,10 +1148,14 @@ class Portal(ReactionBridge, BasePortal):
                 return
 
             if not self.remote_user_id:
-                self.remote_user_id = puppet.max_user_id
+                self.remote_user_id = dm_puppet.max_user_id
                 await self.save()
             if self._placeholder_name(self.name):
-                self.name = puppet.name or f"MAX {puppet.max_user_id}"
+                self.name = dm_puppet.name or f"MAX {dm_puppet.max_user_id}"
+            if sender_puppet is None:
+                log.warning("MAX DM message without sender skipped: chat=%s message=%s", self.chat_id, max_message_id)
+                return
+            puppet = sender_puppet
             sender_name = puppet.name or f"MAX {puppet.max_user_id}"
         else:
             self.name = getattr(chat_info, "title", None) or self.name or f"MAX {self.chat_id}"
@@ -1180,7 +1202,7 @@ class Portal(ReactionBridge, BasePortal):
         if not self.mxid:
             await self.create_matrix_room(
                 source,
-                puppet if self.is_direct or not group_relay else None,
+                dm_puppet if self.is_direct else (puppet if not group_relay else None),
                 chat_info,
             )
 
@@ -1189,20 +1211,22 @@ class Portal(ReactionBridge, BasePortal):
         if not self.is_direct and not group_relay:
             await send_intent.ensure_joined(self.mxid)
         elif self.is_direct:
+            if puppet.max_user_id != dm_puppet.max_user_id:
+                await send_intent.ensure_joined(self.mxid, bot=dm_puppet.intent)
             if "phone" in profile_changes:
-                await self.sync_dm_contact_topic(puppet, clear_if_missing=True)
+                await self.sync_dm_contact_topic(dm_puppet, clear_if_missing=True)
             if "avatar" in profile_changes:
-                await self.sync_dm_contact_avatar(puppet, clear_if_missing=True)
+                await self.sync_dm_contact_avatar(dm_puppet, clear_if_missing=True)
 
         if (
             self.is_direct
-            and puppet is not None
-            and puppet.name
+            and dm_puppet is not None
+            and dm_puppet.name
             and self._placeholder_name(self._db_row.name)
         ):
-            self.name = puppet.name
+            self.name = dm_puppet.name
             try:
-                await send_intent.set_room_name(self.mxid, self.name)
+                await dm_puppet.intent.set_room_name(self.mxid, self.name)
             except IntentError:
                 log.debug(
                     "Ghost %s не может изменить имя комнаты %s; "
@@ -1277,6 +1301,7 @@ class Portal(ReactionBridge, BasePortal):
                 primary=True,
                 sender_max_id=sender_max_id,
                 sender_name=sender_name,
+                max_timestamp=message_timestamp(message),
             )
             primary_sent = True
 
@@ -1335,6 +1360,7 @@ class Portal(ReactionBridge, BasePortal):
                         primary=False,
                         sender_max_id=sender_max_id,
                         sender_name=sender_name,
+                        max_timestamp=message_timestamp(message),
                     )
                     relay_header_sent = True
 
@@ -1391,6 +1417,7 @@ class Portal(ReactionBridge, BasePortal):
                     primary=not primary_sent,
                     sender_max_id=sender_max_id,
                     sender_name=sender_name,
+                    max_timestamp=message_timestamp(message),
                 )
                 primary_sent = True
             except Exception:
@@ -1414,6 +1441,7 @@ class Portal(ReactionBridge, BasePortal):
                 primary=True,
                 sender_max_id=sender_max_id,
                 sender_name=sender_name,
+                max_timestamp=message_timestamp(message),
             )
 
     async def create_matrix_room(
@@ -1512,6 +1540,8 @@ class Portal(ReactionBridge, BasePortal):
             str(max_message_id),
             event_id,
             primary=True,
+            sender_max_id=str(sent_message.sender) if getattr(sent_message, "sender", None) is not None else None,
+            max_timestamp=message_timestamp(sent_message),
         )
 
     async def handle_matrix_message(

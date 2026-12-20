@@ -11,6 +11,18 @@ from .user import User
 
 
 class MatrixHandler(BaseMatrixHandler):
+    async def handle_read_receipt(self, user, portal, event_id, data) -> None:
+        if not user.is_whitelisted or not await self.allow_bridging_message(user, portal):
+            return
+        # MAX has a chat-wide watermark. A thread receipt must not read the
+        # entire chat. Private receipts are excluded by BaseMatrixHandler.
+        if data.get("thread_id") not in (None, "main"):
+            return
+        try:
+            await portal.handle_matrix_read(user, event_id)
+        except Exception:
+            self.log.exception("Failed to bridge Matrix read receipt: room=%s", portal.mxid)
+
     async def get_portal(self, room_id):
         return await Portal.get_by_mxid(room_id)
 

@@ -115,9 +115,13 @@ docker compose logs -f mautrix-max
 - для групп MAX передаёт счётчики реакций без авторов;
 - inline-клавиатуры и часть служебных вложений MAX не отображаются;
 - double puppeting не реализован;
+- свои сообщения из официального MAX отображаются от отдельного ghost с вашим MAX-профилем;
+- в группах с relay через бота индивидуальные отметки прочтения MAX → Matrix не отображаются;
 - публикация в канал из Matrix зависит от прав MAX-аккаунта.
 
 См. [ROADMAP.md](ROADMAP.md) и [docs/troubleshooting.md](docs/troubleshooting.md).
+
+Настройка отметок прочтения и диагностика: [docs/read-receipts.md](docs/read-receipts.md).
 
 ## Безопасность и приватность
 

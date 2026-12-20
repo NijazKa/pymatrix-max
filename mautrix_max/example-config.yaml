@@ -28,7 +28,8 @@ appservice:
   bot_username: maxbot
   bot_displayname: "MAX Bridge Bot"
   bot_avatar: null
-  ephemeral_events: false
+  # Also enable receive_ephemeral in the registration loaded by Synapse.
+  ephemeral_events: true
 
   # Генерируются командой `python -m mautrix_max -g`.
   as_token: "GENERATE ME"

@@ -80,6 +80,11 @@ class MaxBridge(Bridge):
 
     async def start(self) -> None:
         await super().start()
+        if not self.config["appservice.ephemeral_events"]:
+            self.log.warning(
+                "Matrix -> MAX read receipts disabled: set appservice.ephemeral_events=true "
+                "and enable receive_ephemeral in Synapse's appservice registration"
+            )
         users = await User.all_logged_in()
         self.log.info("Восстанавливаю PyMax-клиенты для %d пользователей", len(users))
         for user in users:
