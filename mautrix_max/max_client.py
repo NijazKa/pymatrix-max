@@ -29,6 +29,7 @@ from pymax import (
     Photo,
     ReactionUpdateEvent,
     Video,
+    Voice,
 )
 from pymax.api.session.enums import DeviceType
 from pymax.api.session.payloads import MobileUserAgentPayload
@@ -39,6 +40,7 @@ from pymax.versions.catalog import VersionCatalog
 
 from .reaction_emoji import codepoints, max_reaction_id
 from .media_tls import open_media_response
+from .voice import matrix_waveform_from_max, ogg_opus_duration_ms, positive_duration_ms
 
 log = logging.getLogger("mau.max.client")
 
@@ -292,6 +294,8 @@ class DownloadedMaxMedia:
     width: int | None = None
     height: int | None = None
     duration_ms: int | None = None
+    is_voice: bool = False
+    waveform: list[int] | None = None
 
     @property
     def size(self) -> int:
@@ -811,12 +815,14 @@ class MaxClientWrapper:
         kind: str,
         caption: str = "",
         reply_to: int | None = None,
+        duration_ms: int | None = None,
     ) -> Message | None:
         """Отправить Matrix-медиа в MAX.
 
-        Используются исходящие Photo/Video/File. Голосовые и
-        обычные audio-сообщения отправляются как File: файл воспроизводится,
-        но не обязательно отображается в MAX как нативная голосовая заметка.
+        Photo/Video/File используются для обычных вложений. Голосовые
+        сообщения Matrix (kind="voice") загружаются штатным PyMax Voice как
+        AUDIO-вложение MAX. Если байты не являются Ogg/Opus, исходный файл
+        отправляется как File, чтобы сообщение не потерялось.
         """
         self._ensure_ready()
         if kind == "image":
@@ -837,6 +843,25 @@ class MaxClientWrapper:
                 attachment = Photo(raw=data, name=filename)
         elif kind == "video":
             attachment = Video(raw=data, name=filename)
+        elif kind == "voice":
+            detected_duration = ogg_opus_duration_ms(data)
+            if detected_duration is None:
+                log.warning(
+                    "Matrix voice is not Ogg/Opus and cannot be sent as a native MAX voice; "
+                    "sending as file: name=%s",
+                    Path(filename).name,
+                )
+                attachment = File(raw=data, name=filename)
+            else:
+                duration = positive_duration_ms(duration_ms) or detected_duration
+                filename = str(Path(filename).with_suffix(".ogg"))
+                attachment = Voice(raw=data, name=filename, duration=duration)
+                log.info(
+                    "Matrix voice -> MAX native: name=%s size=%d duration_ms=%d",
+                    Path(filename).name,
+                    len(data),
+                    duration,
+                )
         else:
             attachment = File(raw=data, name=filename)
 
@@ -1433,20 +1458,24 @@ class MaxClientWrapper:
         if isinstance(attachment, AudioAttachment):
             if not attachment.url:
                 return None
-            audio_id = attachment.audio_id or message.id
-            filename = f"max_voice_{audio_id}.ogg"
+            filename = "Voice message.ogg"
             data, filename, mime = await self._download_url(
                 attachment.url,
                 filename=filename,
                 fallback_mime="audio/ogg",
                 max_size=max_size,
             )
+            duration_ms = positive_duration_ms(attachment.duration)
+            if duration_ms is None:
+                duration_ms = ogg_opus_duration_ms(data)
             return DownloadedMaxMedia(
                 data=data,
                 filename=filename,
                 mime_type=mime,
                 kind="audio",
-                duration_ms=attachment.duration,
+                duration_ms=duration_ms,
+                is_voice=True,
+                waveform=matrix_waveform_from_max(attachment.wave),
             )
 
         if isinstance(attachment, FileAttachment):

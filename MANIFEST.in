@@ -12,4 +12,4 @@ include vendor/pymax/LICENSE
 include vendor/pymax/README.md
 include vendor/pymax/BRIDGE_PATCHES.md
 include vendor/pymax/pyproject.toml
-recursive-include tools *.py *.heic *.avif *.pem *.key *.txt
+recursive-include tools *.py *.heic *.avif *.ogg *.pem *.key *.txt

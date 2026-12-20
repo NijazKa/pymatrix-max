@@ -32,6 +32,11 @@ from . import db as db_module
 from .puppet import Puppet
 from .reactions import ReactionBridge
 from .receipts import ReceiptBridge, message_timestamp
+from .voice import (
+    add_matrix_voice_metadata,
+    is_matrix_voice,
+    matrix_voice_duration_ms,
+)
 
 log = logging.getLogger("mau.portal")
 
@@ -1413,6 +1418,12 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
                     url=mxc,
                     info=info,
                 )
+                if media.kind == "audio" and media.is_voice and not group_relay:
+                    add_matrix_voice_metadata(
+                        content,
+                        duration_ms=media.duration_ms,
+                        waveform=media.waveform,
+                    )
                 await self._send_max_content_to_matrix(
                     send_intent,
                     content,
@@ -1597,6 +1608,7 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             log.warning("Matrix media event без url")
             return
 
+        native_voice = is_matrix_voice(media_message)
         download_intent = await self._matrix_download_intent()
         data = await download_intent.download_media(media_message.url)
         max_size = self._media_max_size()
@@ -1616,13 +1628,20 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
         elif msgtype == MessageType.VIDEO:
             kind = "video"
         elif msgtype == MessageType.AUDIO:
-            kind = "audio"
+            kind = "voice" if native_voice else "audio"
         else:
             kind = "file"
 
         caption = ""
-        if media_message.filename and media_message.body != media_message.filename:
+        if (
+            not native_voice
+            and media_message.filename
+            and media_message.body != media_message.filename
+        ):
             caption = media_message.body
+        voice_duration = (
+            matrix_voice_duration_ms(media_message) if native_voice else None
+        )
 
         sent_message = await sender.max_client.send_media(
             chat_id=int(self.chat_id),
@@ -1631,5 +1650,6 @@ class Portal(ReceiptBridge, ReactionBridge, BasePortal):
             kind=kind,
             caption=caption,
             reply_to=reply_to_max,
+            duration_ms=voice_duration,
         )
         await self._store_outgoing_mapping(event_id, sent_message)

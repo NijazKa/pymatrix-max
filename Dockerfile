@@ -31,6 +31,8 @@ COPY tools/check_receipts.py ./tools/check_receipts.py
 COPY tools/enable_read_receipts.py ./tools/enable_read_receipts.py
 COPY tools/check_group_ghosts.py ./tools/check_group_ghosts.py
 COPY tools/enable_group_ghosts.py ./tools/enable_group_ghosts.py
+COPY tools/check_voice.py ./tools/check_voice.py
+COPY tools/voice_fixtures ./tools/voice_fixtures
 COPY tools/check_media_tls.py ./tools/check_media_tls.py
 COPY tools/check_media_tls_live.py ./tools/check_media_tls_live.py
 COPY tools/tls_fixtures ./tools/tls_fixtures
@@ -42,6 +44,7 @@ RUN python tools/check_pymax250.py \
     && python tools/check_reactions.py \
     && python tools/check_receipts.py \
     && python tools/check_group_ghosts.py \
+    && python tools/check_voice.py \
     && python tools/check_media_tls.py \
     && python -c "from mautrix_max import commands, matrix, portal, puppet, user"
 

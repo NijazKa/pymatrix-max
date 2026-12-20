@@ -71,6 +71,8 @@ ghost, реакция владельца MAX-аккаунта — от bridge bo
 - MAX может вернуть MPEG-DASH manifest вместо MP4;
 - FFmpeg скачивает DASH-сегменты и выполняет remux `-c copy` в MP4;
 - итог загружается в Matrix Content Repository.
+- Голосовые Matrix с MSC3245 загружаются через PyMax `Voice` как `AUDIO`;
+  входящие `AudioAttachment` получают voice-флаги и waveform Matrix.
 
 ## Блокировка чатов
 

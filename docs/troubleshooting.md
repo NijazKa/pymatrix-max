@@ -107,3 +107,23 @@ docker exec mautrix-max python tools/check_media_tls_live.py
 Ожидается `TLS verified` для `fd2.oneme.ru` и `a.oneme.ru`. Проверка выполняет
 только TLS-рукопожатия. Файлы, которые не скачались до исправления, нужно
 переслать заново.
+
+## Голосовое из Matrix приходит в MAX файлом `Voice message.ogg`
+
+Убедитесь, что установлена сборка с `0.13.2+voice.1` или новее:
+
+```bash
+docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"
+```
+
+При отправке голосового из Matrix в логе должно быть `Matrix voice -> MAX native`.
+Если вместо этого есть предупреждение `cannot be sent as a native MAX voice`,
+клиент прислал не Ogg/Opus; мост сохранил сообщение как обычный файл.
+
+## Голосовое из MAX приходит в Matrix обычным аудиофайлом
+
+В новом событии должны быть поля `org.matrix.msc3245.voice` и
+`org.matrix.msc1767.audio`. Ранее доставленные события не изменяются — отправьте
+голосовое из MAX заново. В группах с явным relay через bridge bot голосовые
+намеренно остаются обычным аудио, чтобы не потерять имя автора в префиксе.
+Подробности: [voice-messages.md](voice-messages.md).
