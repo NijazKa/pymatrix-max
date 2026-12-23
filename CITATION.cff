@@ -4,8 +4,8 @@ title: "pymatrix-max"
 type: software
 authors:
   - name: "NijazKa"
-version: "0.14.0"
-date-released: "2026-12-20"
+version: "0.15.0"
+date-released: "2026-12-23"
 license: MIT
 repository-code: "https://github.com/NijazKa/pymatrix-max"
 url: "https://github.com/NijazKa/pymatrix-max"

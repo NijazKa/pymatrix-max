@@ -172,7 +172,7 @@ Matrix-клиента. Подробнее: [mentions.md](mentions.md).
 
 ## Редактирование сообщения не появляется в другом мессенджере
 
-Убедитесь, что установлена сборка с `0.14.0+edits.1` или новее:
+Убедитесь, что установлена версия `0.15.0` или новее:
 
 ```bash
 docker exec mautrix-max python -c "import mautrix_max; print(mautrix_max.__version__)"

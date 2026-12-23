@@ -3,7 +3,9 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 а версии следуют Semantic Versioning.
 
-## Не выпущено — 0.14.0+edits.1
+## [0.15.0] — 2026-12-23
+
+Релиз соответствует серверной сборке `0.14.0+edits.1`.
 
 - Добавлена двусторонняя синхронизация редактирования сообщений. MAX → Matrix:
   новый текст или подпись к медиа приходит как стандартное событие
@@ -175,6 +177,7 @@ Matrix-аккаунтов в одном общем чате. Добавлены 
 - нет E2EE и double puppeting;
 - inline keyboard и часть служебных вложений пропускаются.
 
+[0.15.0]: https://github.com/NijazKa/pymatrix-max/releases/tag/v0.15.0
 [0.14.0]: https://github.com/NijazKa/pymatrix-max/releases/tag/v0.14.0
 [0.13.2]: https://github.com/NijazKa/pymatrix-max/releases/tag/v0.13.2
 [0.12.0]: https://github.com/NijazKa/pymatrix-max/releases/tag/v0.12.0
